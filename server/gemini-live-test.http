@@ -1,0 +1,7 @@
+### BriefReady live Gemini extraction smoke test
+POST http://localhost:3000/api/v1/analyses
+Content-Type: application/json
+
+{
+  "inputText": "The system must allow users to reset their password using their registered email address."
+}

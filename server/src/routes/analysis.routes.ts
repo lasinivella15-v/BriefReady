@@ -1,0 +1,84 @@
+import { Router } from "express";
+import {
+  createAnalysisByIdController,
+  createAnalysisController,
+  createDeliverableChecklistUpdateController,
+  createAnalysisHistoryController,
+  createLatestAnalysisController,
+  createReviewUpdateController,
+  createReviewHistoryController,
+  createClientInvitationController,
+  createListClientInvitationsController,
+  createRevokeClientInvitationController,
+  createGetClarificationResponsesController,
+  createReviewClarificationResponseController,
+} from "../controllers/analysis.controller.js";
+import {
+  type AnalysisService,
+} from "../services/analysis.service.js";
+import { AnalysisRepository } from "../repositories/analysis.repository.js";
+import type { AuthService } from "../services/auth.service.js";
+import { createRequireAuthentication } from "../middleware/require-authentication.js";
+
+export function createAnalysisRouter(
+  analysisService: AnalysisService,
+  analysisRepository: AnalysisRepository,
+  authService: AuthService,
+  secureCookies: boolean,
+): Router {
+  const analysisRouter = Router();
+
+  analysisRouter.use(
+    createRequireAuthentication(authService, secureCookies),
+  );
+  analysisRouter.get(
+    "/latest",
+    createLatestAnalysisController(analysisRepository),
+  );
+  analysisRouter.get(
+    "/",
+    createAnalysisHistoryController(analysisRepository),
+  );
+  analysisRouter.get(
+    "/:analysisId",
+    createAnalysisByIdController(analysisRepository),
+  );
+  analysisRouter.put(
+    "/:analysisId/review",
+    createReviewUpdateController(analysisRepository),
+  );
+  analysisRouter.get(
+    "/:analysisId/review/history",
+    createReviewHistoryController(analysisRepository),
+  );
+  analysisRouter.patch(
+    "/:analysisId/deliverables/:deliverableId",
+    createDeliverableChecklistUpdateController(analysisRepository),
+  );
+  analysisRouter.post(
+    "/:analysisId/client-invitations",
+    createClientInvitationController(analysisRepository),
+  );
+  analysisRouter.get(
+    "/:analysisId/client-invitations",
+    createListClientInvitationsController(analysisRepository),
+  );
+  analysisRouter.delete(
+    "/:analysisId/client-invitations/:invitationId",
+    createRevokeClientInvitationController(analysisRepository),
+  );
+  analysisRouter.get(
+    "/:analysisId/clarification-responses",
+    createGetClarificationResponsesController(analysisRepository),
+  );
+  analysisRouter.put(
+    "/:analysisId/clarification-responses/:responseId/review",
+    createReviewClarificationResponseController(analysisRepository),
+  );
+  analysisRouter.post(
+    "/",
+    createAnalysisController(analysisService, analysisRepository),
+  );
+
+  return analysisRouter;
+}

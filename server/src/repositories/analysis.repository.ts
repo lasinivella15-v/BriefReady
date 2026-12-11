@@ -1,0 +1,1078 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+import { migrateDatabase } from "./database-migrations.js";
+import { createValidatedPersistedExtractionSchema } from "../schemas/extraction.schema.js";
+import type {
+  AnalysisHistoryPage,
+  PersistedAnalysisResponse,
+  PersistedReviewItem,
+  ReviewEventType,
+  ReviewHistoryResponse,
+  ClientInvitationSummary,
+  CreatedClientInvitation,
+  ClarificationResponse,
+  ClarificationResponseStatus,
+  ClientPortalAnalysis,
+} from "../types/api.types.js";
+import type { RequirementExtraction } from "../types/extraction.types.js";
+import type { DeliverableChecklistState } from "../types/analysis-output.types.js";
+
+function isReviewStatus(value: string): value is PersistedReviewItem["status"] {
+  return value === "pending" || value === "accepted" || value === "rejected";
+}
+
+function isReviewEventType(value: string): value is ReviewEventType {
+  return (
+    value === "status_changed" ||
+    value === "description_edited" ||
+    value === "status_and_description_changed"
+  );
+}
+
+function hashInvitationToken(rawToken: string): string {
+  return createHash("sha256").update(rawToken).digest("hex");
+}
+
+function isClarificationResponseStatus(
+  value: string,
+): value is ClarificationResponseStatus {
+  return (
+    value === "submitted" ||
+    value === "reviewed" ||
+    value === "accepted" ||
+    value === "requiring_clarification"
+  );
+}
+
+function isDeliverableChecklistState(
+  value: string,
+): value is DeliverableChecklistState {
+  return value === "pending" || value === "complete";
+}
+
+function requireText(value: SQLOutputValue | undefined, field: string): string {
+  if (typeof value !== "string") {
+    throw new Error(`Stored analysis has an invalid ${field} value.`);
+  }
+
+  return value;
+}
+
+function parseExtraction(
+  value: string,
+  originalInputText: string,
+): RequirementExtraction {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error("Stored analysis extraction is not valid JSON.");
+  }
+
+  const result = createValidatedPersistedExtractionSchema(
+    originalInputText,
+  ).safeParse(parsed);
+  if (!result.success) {
+    throw new Error("Stored analysis extraction is invalid.");
+  }
+
+  return result.data;
+}
+
+export class AnalysisRepository {
+  private readonly database: DatabaseSync;
+
+  constructor(databasePath: string) {
+    const resolvedPath =
+      databasePath === ":memory:" ? databasePath : resolve(databasePath);
+    if (resolvedPath !== ":memory:") {
+      mkdirSync(dirname(resolvedPath), { recursive: true });
+    }
+
+    this.database = new DatabaseSync(resolvedPath);
+    try {
+      migrateDatabase(this.database);
+    } catch (error) {
+      this.database.close();
+      throw error;
+    }
+  }
+
+  saveAnalysis(
+    inputText: string,
+    extraction: RequirementExtraction,
+    userId: string | null = null,
+  ): PersistedAnalysisResponse {
+    const validatedExtraction = createValidatedPersistedExtractionSchema(
+      inputText,
+    ).safeParse(extraction);
+    if (!validatedExtraction.success) {
+      throw new Error("Analysis extraction is invalid and cannot be saved.");
+    }
+
+    const safeExtraction = validatedExtraction.data;
+    const id = randomUUID();
+    const createdAt = new Date().toISOString();
+    const insertAnalysis = this.database.prepare(
+      "INSERT INTO analyses (id, input_text, extraction_json, created_at, user_id) VALUES (?, ?, ?, ?, ?)",
+    );
+    const insertReviewItem = this.database.prepare(
+      "INSERT INTO analysis_review_items (analysis_id, temporary_id, status, edited_description) VALUES (?, ?, 'pending', NULL)",
+    );
+
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      insertAnalysis.run(
+        id,
+        inputText,
+        JSON.stringify(safeExtraction),
+        createdAt,
+        userId,
+      );
+      for (const candidate of safeExtraction.candidates) {
+        insertReviewItem.run(id, candidate.temporaryId);
+      }
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+
+    const saved = this.getById(id);
+    if (!saved) {
+      throw new Error("Newly saved analysis could not be read.");
+    }
+
+    return saved;
+  }
+
+  getLatest(): PersistedAnalysisResponse | null {
+    const row = this.database
+      .prepare(
+        "SELECT id, input_text, extraction_json, created_at FROM analyses ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      )
+      .get();
+
+    return row ? this.readAnalysis(row) : null;
+  }
+
+  getLatestForUser(userId: string): PersistedAnalysisResponse | null {
+    const row = this.database
+      .prepare(
+        "SELECT id, input_text, extraction_json, created_at FROM analyses WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      )
+      .get(userId);
+
+    return row ? this.readAnalysis(row) : null;
+  }
+
+  getHistoryForUser(
+    userId: string,
+    limit: number,
+    offset: number,
+    search = "",
+    status: "all" | "needs_review" | "reviewed" = "all",
+  ): AnalysisHistoryPage {
+    const filters = ["analyses.user_id = ?"];
+    const filterValues: (string | number)[] = [userId];
+    if (search) {
+      filters.push("instr(lower(analyses.input_text), lower(?)) > 0");
+      filterValues.push(search);
+    }
+    if (status === "needs_review") {
+      filters.push(
+        `EXISTS (
+           SELECT 1 FROM analysis_review_items AS pending_items
+           WHERE pending_items.analysis_id = analyses.id
+             AND pending_items.status = 'pending'
+         )`,
+      );
+    } else if (status === "reviewed") {
+      filters.push(
+        `NOT EXISTS (
+           SELECT 1 FROM analysis_review_items AS pending_items
+           WHERE pending_items.analysis_id = analyses.id
+             AND pending_items.status = 'pending'
+         )`,
+      );
+    }
+    const whereClause = filters.join(" AND ");
+    const rows = this.database
+      .prepare(
+        `SELECT
+           analyses.id,
+           substr(trim(analyses.input_text), 1, 160) AS description,
+           analyses.created_at,
+           (
+             SELECT COUNT(*) FROM analysis_review_items AS review_items
+             WHERE review_items.analysis_id = analyses.id
+           ) AS requirement_count,
+           (
+             SELECT COUNT(*) FROM analysis_review_items AS pending_items
+             WHERE pending_items.analysis_id = analyses.id
+               AND pending_items.status = 'pending'
+           ) AS pending_count
+         FROM analyses
+         WHERE ${whereClause}
+         ORDER BY analyses.created_at DESC, analyses.rowid DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...filterValues, limit, offset);
+    const totalRow = this.database
+      .prepare(`SELECT COUNT(*) AS total FROM analyses WHERE ${whereClause}`)
+      .get(...filterValues);
+    const total = Number(totalRow?.total ?? 0);
+
+    return {
+      analyses: rows.map((row) => {
+        const pendingCount = Number(row.pending_count);
+        return {
+          id: requireText(row.id, "id"),
+          description: requireText(row.description, "description"),
+          createdAt: requireText(row.created_at, "creation date"),
+          status: pendingCount > 0 ? "needs_review" : "reviewed",
+          requirementCount: Number(row.requirement_count),
+        };
+      }),
+      pagination: {
+        limit,
+        offset,
+        total,
+        hasMore: offset + limit < total,
+      },
+    };
+  }
+
+  getById(id: string): PersistedAnalysisResponse | null {
+    const row = this.database
+      .prepare(
+        "SELECT id, input_text, extraction_json, created_at FROM analyses WHERE id = ?",
+      )
+      .get(id);
+
+    return row ? this.readAnalysis(row) : null;
+  }
+
+  getByIdForUser(
+    id: string,
+    userId: string,
+  ): PersistedAnalysisResponse | null {
+    const row = this.database
+      .prepare(
+        "SELECT id, input_text, extraction_json, created_at FROM analyses WHERE id = ? AND user_id = ?",
+      )
+      .get(id, userId);
+
+    return row ? this.readAnalysis(row) : null;
+  }
+
+  createClientInvitationForUser(
+    analysisId: string,
+    userId: string,
+    invitedEmail: string | undefined,
+    expiresInHours: number,
+  ): CreatedClientInvitation | null {
+    const owned = this.database
+      .prepare("SELECT 1 FROM analyses WHERE id = ? AND user_id = ?")
+      .get(analysisId, userId);
+    if (!owned) {
+      return null;
+    }
+
+    const id = randomUUID();
+    const rawToken = randomBytes(32).toString("base64url");
+    const tokenHash = hashInvitationToken(rawToken);
+    const createdAt = new Date().toISOString();
+    const expiresAt = new Date(
+      Date.now() + expiresInHours * 60 * 60 * 1000,
+    ).toISOString();
+
+    this.database
+      .prepare(
+        `INSERT INTO analysis_client_invitations
+           (id, analysis_id, created_by_user_id, token_hash, invited_email,
+            expires_at, revoked_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+      )
+      .run(
+        id,
+        analysisId,
+        userId,
+        tokenHash,
+        invitedEmail ?? null,
+        expiresAt,
+        createdAt,
+      );
+
+    return {
+      id,
+      invitedEmail: invitedEmail ?? null,
+      expiresAt,
+      revokedAt: null,
+      createdAt,
+      active: true,
+      rawToken,
+    };
+  }
+
+  listClientInvitationsForUser(
+    analysisId: string,
+    userId: string,
+  ): ClientInvitationSummary[] | null {
+    const owned = this.database
+      .prepare("SELECT 1 FROM analyses WHERE id = ? AND user_id = ?")
+      .get(analysisId, userId);
+    if (!owned) {
+      return null;
+    }
+
+    const now = new Date().toISOString();
+    const rows = this.database
+      .prepare(
+        `SELECT id, invited_email, expires_at, revoked_at, created_at
+         FROM analysis_client_invitations
+         WHERE analysis_id = ?
+         ORDER BY created_at DESC, rowid DESC`,
+      )
+      .all(analysisId);
+
+    return rows.map((row) => {
+      const revokedAt =
+        row.revoked_at === null
+          ? null
+          : typeof row.revoked_at === "string"
+            ? row.revoked_at
+            : null;
+      const expiresAt = requireText(row.expires_at, "invitation expiry");
+      const invitedEmail =
+        row.invited_email === null
+          ? null
+          : typeof row.invited_email === "string"
+            ? row.invited_email
+            : null;
+      return {
+        id: requireText(row.id, "invitation id"),
+        invitedEmail,
+        expiresAt,
+        revokedAt,
+        createdAt: requireText(row.created_at, "invitation creation date"),
+        active: revokedAt === null && expiresAt > now,
+      };
+    });
+  }
+
+  revokeClientInvitationForUser(
+    analysisId: string,
+    invitationId: string,
+    userId: string,
+  ): boolean {
+    const now = new Date().toISOString();
+    const result = this.database
+      .prepare(
+        `UPDATE analysis_client_invitations
+         SET revoked_at = COALESCE(revoked_at, ?)
+         WHERE id = ?
+           AND analysis_id = ?
+           AND created_by_user_id = ?
+           AND EXISTS (
+             SELECT 1 FROM analyses
+             WHERE analyses.id = analysis_client_invitations.analysis_id
+               AND analyses.user_id = ?
+           )`,
+      )
+      .run(now, invitationId, analysisId, userId, userId);
+    return result.changes === 1 || result.changes === 1n;
+  }
+
+  getClientPortalByToken(
+    rawToken: string,
+    now = new Date(),
+  ): ClientPortalAnalysis | null {
+    const tokenHash = hashInvitationToken(rawToken);
+    const row = this.database
+      .prepare(
+        `SELECT
+           invitations.id,
+           invitations.analysis_id,
+           invitations.invited_email,
+           invitations.expires_at,
+           invitations.revoked_at,
+           invitations.created_by_user_id,
+           analyses.input_text,
+           analyses.extraction_json
+         FROM analysis_client_invitations AS invitations
+         INNER JOIN analyses ON analyses.id = invitations.analysis_id
+         WHERE invitations.token_hash = ?`,
+      )
+      .get(tokenHash) as
+      | Record<string, SQLOutputValue>
+      | undefined;
+    if (!row) {
+      return null;
+    }
+
+    const expiresAt = requireText(row.expires_at, "invitation expiry");
+    if (
+      row.revoked_at !== null ||
+      expiresAt <= now.toISOString()
+    ) {
+      return null;
+    }
+
+    const analysisId = requireText(row.analysis_id, "analysis id");
+    const inputText = requireText(row.input_text, "input text");
+    const extraction = parseExtraction(
+      requireText(row.extraction_json, "extraction"),
+      inputText,
+    );
+    const clarifications = extraction.analysisOutput?.clarifications ?? [];
+
+    return {
+      analysisId,
+      inputText,
+      clarifications: clarifications.map((item) => ({
+        id: item.id,
+        question: item.question,
+        reason: item.reason,
+        relatedRequirementIds: item.relatedRequirementIds,
+      })),
+      responses: this.getClarificationResponsesForInvitation(
+        analysisId,
+        requireText(row.id, "invitation id"),
+      ),
+      invitation: {
+        invitedEmail:
+          row.invited_email === null
+            ? null
+            : typeof row.invited_email === "string"
+              ? row.invited_email
+              : null,
+        expiresAt,
+      },
+    };
+  }
+
+  submitClarificationAnswerByToken(
+    rawToken: string,
+    clarificationId: string,
+    answerText: string,
+  ): ClarificationResponse | null {
+    const portal = this.getClientPortalByToken(rawToken);
+    if (!portal) {
+      return null;
+    }
+
+    const clarification = portal.clarifications.find(
+      (item) => item.id === clarificationId,
+    );
+    if (!clarification) {
+      return null;
+    }
+
+    const tokenHash = hashInvitationToken(rawToken);
+    const invitation = this.database
+      .prepare(
+        "SELECT id FROM analysis_client_invitations WHERE token_hash = ?",
+      )
+      .get(tokenHash) as Record<string, SQLOutputValue> | undefined;
+    if (!invitation) {
+      return null;
+    }
+    const invitationId = requireText(invitation.id, "invitation id");
+    const existing = this.database
+      .prepare(
+        `SELECT id, status FROM analysis_clarification_responses
+         WHERE invitation_id = ? AND clarification_id = ?`,
+      )
+      .get(invitationId, clarificationId) as
+      | Record<string, SQLOutputValue>
+      | undefined;
+    if (existing) {
+      const existingStatus = requireText(existing.status, "response status");
+      if (!isClarificationResponseStatus(existingStatus)) {
+        throw new Error("Stored clarification response status is invalid.");
+      }
+      if (existingStatus === "accepted") {
+        return null;
+      }
+    }
+
+    const timestamp = new Date().toISOString();
+    const responseId = existing
+      ? requireText(existing.id, "response id")
+      : randomUUID();
+    const beforeStatus =
+      existing
+        ? requireText(existing.status, "response status")
+        : "submitted";
+
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      if (existing) {
+        this.database
+          .prepare(
+            `UPDATE analysis_clarification_responses
+             SET answer_text = ?, status = 'submitted', owner_note = NULL,
+                 updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(answerText, timestamp, responseId);
+      } else {
+        this.database
+          .prepare(
+            `INSERT INTO analysis_clarification_responses
+               (id, analysis_id, invitation_id, clarification_id, answer_text,
+                status, owner_note, submitted_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'submitted', NULL, ?, ?)`,
+          )
+          .run(
+            responseId,
+            portal.analysisId,
+            invitationId,
+            clarificationId,
+            answerText,
+            timestamp,
+            timestamp,
+          );
+      }
+      this.database
+        .prepare(
+          `INSERT INTO analysis_clarification_response_events
+             (id, response_id, actor_user_id, event_type, before_status,
+              after_status, note, occurred_at)
+           VALUES (?, ?, NULL, ?, ?, 'submitted', NULL, ?)`,
+        )
+        .run(
+          randomUUID(),
+          responseId,
+          existing ? "resubmitted" : "submitted",
+          existing ? beforeStatus : null,
+          timestamp,
+        );
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+
+    return this.getClarificationResponsesForInvitation(
+      portal.analysisId,
+      invitationId,
+    ).find((item) => item.id === responseId) ?? null;
+  }
+
+  getClarificationResponsesForUser(
+    analysisId: string,
+    userId: string,
+  ): ClarificationResponse[] | null {
+    const owned = this.database
+      .prepare("SELECT 1 FROM analyses WHERE id = ? AND user_id = ?")
+      .get(analysisId, userId);
+    if (!owned) {
+      return null;
+    }
+    return this.getClarificationResponsesByAnalysis(analysisId);
+  }
+
+  reviewClarificationResponseForUser(
+    analysisId: string,
+    responseId: string,
+    userId: string,
+    status: "reviewed" | "accepted" | "requiring_clarification",
+    note: string | null,
+  ): ClarificationResponse | null {
+    const row = this.database
+      .prepare(
+        `SELECT responses.id, responses.status
+         FROM analysis_clarification_responses AS responses
+         INNER JOIN analyses ON analyses.id = responses.analysis_id
+         WHERE responses.id = ?
+           AND responses.analysis_id = ?
+           AND analyses.user_id = ?`,
+      )
+      .get(responseId, analysisId, userId) as
+      | Record<string, SQLOutputValue>
+      | undefined;
+    if (!row) {
+      return null;
+    }
+
+    const beforeStatus = requireText(row.status, "response status");
+    if (!isClarificationResponseStatus(beforeStatus)) {
+      throw new Error("Stored clarification response status is invalid.");
+    }
+    const timestamp = new Date().toISOString();
+
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      this.database
+        .prepare(
+          `UPDATE analysis_clarification_responses
+           SET status = ?, owner_note = ?, updated_at = ?
+           WHERE id = ? AND analysis_id = ?`,
+        )
+        .run(status, note, timestamp, responseId, analysisId);
+      this.database
+        .prepare(
+          `INSERT INTO analysis_clarification_response_events
+             (id, response_id, actor_user_id, event_type, before_status,
+              after_status, note, occurred_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          randomUUID(),
+          responseId,
+          userId,
+          status,
+          beforeStatus,
+          status,
+          note,
+          timestamp,
+        );
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+
+    return this.getClarificationResponsesByAnalysis(analysisId).find(
+      (item) => item.id === responseId,
+    ) ?? null;
+  }
+
+  getReviewHistoryForUser(
+    id: string,
+    userId: string,
+  ): ReviewHistoryResponse | null {
+    const analysis = this.database
+      .prepare("SELECT 1 FROM analyses WHERE id = ? AND user_id = ?")
+      .get(id, userId);
+    if (!analysis) {
+      return null;
+    }
+
+    const rows = this.database
+      .prepare(
+        `SELECT
+           events.id,
+           events.candidate_temporary_id,
+           events.actor_user_id,
+           users.email AS actor_email,
+           events.occurred_at,
+           events.event_type,
+           events.before_status,
+           events.after_status,
+           events.before_description,
+           events.after_description
+         FROM analysis_review_events AS events
+         INNER JOIN users ON users.id = events.actor_user_id
+         WHERE events.analysis_id = ?
+         ORDER BY events.occurred_at ASC, events.rowid ASC`,
+      )
+      .all(id);
+
+    return {
+      analysisId: id,
+      events: rows.map((row) => {
+        const eventType = requireText(row.event_type, "review event type");
+        const beforeStatus = requireText(row.before_status, "before status");
+        const afterStatus = requireText(row.after_status, "after status");
+        if (
+          !isReviewEventType(eventType) ||
+          !isReviewStatus(beforeStatus) ||
+          !isReviewStatus(afterStatus)
+        ) {
+          throw new Error("Stored review history is invalid.");
+        }
+
+        const beforeDescription = row.before_description;
+        const afterDescription = row.after_description;
+        if (
+          beforeDescription !== null &&
+          typeof beforeDescription !== "string"
+        ) {
+          throw new Error("Stored review history has an invalid before description.");
+        }
+        if (
+          afterDescription !== null &&
+          typeof afterDescription !== "string"
+        ) {
+          throw new Error("Stored review history has an invalid after description.");
+        }
+
+        return {
+          id: requireText(row.id, "review event id"),
+          candidateTemporaryId: requireText(
+            row.candidate_temporary_id,
+            "candidate id",
+          ),
+          actorUserId: requireText(row.actor_user_id, "actor user id"),
+          actorEmail: requireText(row.actor_email, "actor email"),
+          occurredAt: requireText(row.occurred_at, "event timestamp"),
+          eventType,
+          beforeStatus,
+          afterStatus,
+          beforeDescription,
+          afterDescription,
+        };
+      }),
+    };
+  }
+
+  updateReviewItems(
+    id: string,
+    reviewItems: PersistedReviewItem[],
+  ): PersistedAnalysisResponse | null {
+    return this.updateReviewItemsScoped(id, reviewItems);
+  }
+
+  updateReviewItemsForUser(
+    id: string,
+    userId: string,
+    reviewItems: PersistedReviewItem[],
+  ): PersistedAnalysisResponse | null {
+    return this.updateReviewItemsScoped(id, reviewItems, userId);
+  }
+
+  updateDeliverableChecklistForUser(
+    id: string,
+    userId: string,
+    deliverableId: string,
+    checklistState: DeliverableChecklistState,
+  ): PersistedAnalysisResponse | null {
+    const analysisQuery = this.database.prepare(
+      "SELECT input_text, extraction_json FROM analyses WHERE id = ? AND user_id = ?",
+    );
+    const insertChecklistItem = this.database.prepare(
+      `INSERT INTO analysis_deliverable_checklist_items
+         (analysis_id, deliverable_id, checklist_state)
+       VALUES (?, ?, ?)
+       ON CONFLICT (analysis_id, deliverable_id)
+       DO UPDATE SET checklist_state = excluded.checklist_state`,
+    );
+
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const row = analysisQuery.get(id, userId);
+      if (!row) {
+        this.database.exec("COMMIT");
+        return null;
+      }
+
+      const inputText = requireText(row.input_text, "input text");
+      const extraction = parseExtraction(
+        requireText(row.extraction_json, "extraction"),
+        inputText,
+      );
+      if (
+        !extraction.analysisOutput?.deliverables.some(
+          (deliverable) => deliverable.id === deliverableId,
+        )
+      ) {
+        this.database.exec("COMMIT");
+        return null;
+      }
+
+      insertChecklistItem.run(id, deliverableId, checklistState);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+
+    return this.getByIdForUser(id, userId);
+  }
+
+  close(): void {
+    this.database.close();
+  }
+
+  private getClarificationResponsesForInvitation(
+    analysisId: string,
+    invitationId: string,
+  ): ClarificationResponse[] {
+    const rows = this.database
+      .prepare(
+        `SELECT id, analysis_id, invitation_id, clarification_id, answer_text,
+                status, owner_note, submitted_at, updated_at
+         FROM analysis_clarification_responses
+         WHERE analysis_id = ? AND invitation_id = ?
+         ORDER BY submitted_at ASC, rowid ASC`,
+      )
+      .all(analysisId, invitationId);
+    return rows.map((row) => this.toClarificationResponse(row));
+  }
+
+  private getClarificationResponsesByAnalysis(
+    analysisId: string,
+  ): ClarificationResponse[] {
+    const rows = this.database
+      .prepare(
+        `SELECT id, analysis_id, invitation_id, clarification_id, answer_text,
+                status, owner_note, submitted_at, updated_at
+         FROM analysis_clarification_responses
+         WHERE analysis_id = ?
+         ORDER BY submitted_at ASC, rowid ASC`,
+      )
+      .all(analysisId);
+    return rows.map((row) => this.toClarificationResponse(row));
+  }
+
+  private toClarificationResponse(
+    row: Record<string, SQLOutputValue>,
+  ): ClarificationResponse {
+    const status = requireText(row.status, "response status");
+    if (!isClarificationResponseStatus(status)) {
+      throw new Error("Stored clarification response status is invalid.");
+    }
+    const ownerNote =
+      row.owner_note === null
+        ? null
+        : typeof row.owner_note === "string"
+          ? row.owner_note
+          : null;
+    return {
+      id: requireText(row.id, "response id"),
+      analysisId: requireText(row.analysis_id, "analysis id"),
+      invitationId: requireText(row.invitation_id, "invitation id"),
+      clarificationId: requireText(row.clarification_id, "clarification id"),
+      answerText: requireText(row.answer_text, "answer text"),
+      status,
+      ownerNote,
+      submittedAt: requireText(row.submitted_at, "submission date"),
+      updatedAt: requireText(row.updated_at, "response update date"),
+    };
+  }
+
+  private updateReviewItemsScoped(
+    id: string,
+    reviewItems: PersistedReviewItem[],
+    userId?: string,
+  ): PersistedAnalysisResponse | null {
+    const analysisQuery =
+      userId === undefined
+        ? this.database.prepare(
+            "SELECT input_text, extraction_json FROM analyses WHERE id = ?",
+          )
+        : this.database.prepare(
+            "SELECT input_text, extraction_json FROM analyses WHERE id = ? AND user_id = ?",
+          );
+    const getReviewItem = this.database.prepare(
+      "SELECT status, edited_description FROM analysis_review_items WHERE analysis_id = ? AND temporary_id = ?",
+    );
+    const insertReviewEvent = this.database.prepare(
+      `INSERT INTO analysis_review_events
+         (id, analysis_id, candidate_temporary_id, actor_user_id, occurred_at,
+          event_type, before_status, after_status, before_description, after_description)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const updateReviewItem =
+      userId === undefined
+        ? this.database.prepare(
+            "UPDATE analysis_review_items SET status = ?, edited_description = ? WHERE analysis_id = ? AND temporary_id = ?",
+          )
+        : this.database.prepare(
+            "UPDATE analysis_review_items SET status = ?, edited_description = ? WHERE analysis_id = ? AND temporary_id = ? AND EXISTS (SELECT 1 FROM analyses WHERE analyses.id = analysis_review_items.analysis_id AND analyses.user_id = ?)",
+          );
+
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const analysisRow =
+        userId === undefined
+          ? analysisQuery.get(id)
+          : analysisQuery.get(id, userId);
+      if (!analysisRow) {
+        this.database.exec("COMMIT");
+        return null;
+      }
+
+      const originalCandidates =
+        userId === undefined
+          ? undefined
+          : parseExtraction(
+              requireText(analysisRow.extraction_json, "extraction"),
+              requireText(analysisRow.input_text, "input text"),
+            ).candidates;
+      const originalDescriptions =
+        originalCandidates === undefined
+          ? undefined
+          : new Map(
+              originalCandidates.map((candidate) => [
+                candidate.temporaryId,
+                candidate.description,
+              ]),
+            );
+
+      for (const reviewItem of reviewItems) {
+        if (!isReviewStatus(reviewItem.status)) {
+          throw new Error("Review status is invalid.");
+        }
+
+        const currentRow = getReviewItem.get(
+          id,
+          reviewItem.temporaryId,
+        ) as Record<string, SQLOutputValue> | undefined;
+        if (!currentRow) {
+          throw new Error("Review item could not be read.");
+        }
+        const beforeStatus = requireText(currentRow.status, "before review status");
+        if (!isReviewStatus(beforeStatus)) {
+          throw new Error("Stored review status is invalid.");
+        }
+        const storedBeforeDescription = currentRow.edited_description;
+        if (
+          storedBeforeDescription !== null &&
+          typeof storedBeforeDescription !== "string"
+        ) {
+          throw new Error("Stored edited description is invalid.");
+        }
+
+        const result =
+          userId === undefined
+            ? updateReviewItem.run(
+                reviewItem.status,
+                reviewItem.editedDescription,
+                id,
+                reviewItem.temporaryId,
+              )
+            : updateReviewItem.run(
+                reviewItem.status,
+                reviewItem.editedDescription,
+                id,
+                reviewItem.temporaryId,
+                userId,
+              );
+        if (result.changes !== 1 && result.changes !== 1n) {
+          throw new Error("Review item could not be updated.");
+        }
+
+        if (userId !== undefined && originalDescriptions) {
+          const originalDescription =
+            originalDescriptions.get(reviewItem.temporaryId) ?? null;
+          if (!originalDescription) {
+            throw new Error("Original candidate description could not be found.");
+          }
+          const beforeDescription =
+            storedBeforeDescription ?? originalDescription;
+          const afterDescription =
+            reviewItem.editedDescription ?? originalDescription;
+          const statusChanged = beforeStatus !== reviewItem.status;
+          const descriptionChanged =
+            beforeDescription !== afterDescription;
+
+          if (statusChanged || descriptionChanged) {
+            const eventType: ReviewEventType =
+              statusChanged && descriptionChanged
+                ? "status_and_description_changed"
+                : statusChanged
+                  ? "status_changed"
+                  : "description_edited";
+            insertReviewEvent.run(
+              randomUUID(),
+              id,
+              reviewItem.temporaryId,
+              userId,
+              new Date().toISOString(),
+              eventType,
+              beforeStatus,
+              reviewItem.status,
+              beforeDescription,
+              afterDescription,
+            );
+          }
+        }
+      }
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+
+    return userId === undefined
+      ? this.getById(id)
+      : this.getByIdForUser(id, userId);
+  }
+
+  private readAnalysis(
+    row: Record<string, SQLOutputValue>,
+  ): PersistedAnalysisResponse {
+    const id = requireText(row.id, "id");
+    const inputText = requireText(row.input_text, "input text");
+    const extraction = parseExtraction(
+      requireText(row.extraction_json, "extraction"),
+      inputText,
+    );
+    const checklistRows = this.database
+      .prepare(
+        "SELECT deliverable_id, checklist_state FROM analysis_deliverable_checklist_items WHERE analysis_id = ?",
+      )
+      .all(id);
+    const checklistByDeliverableId = new Map<string, DeliverableChecklistState>();
+    for (const checklistRow of checklistRows) {
+      const checklistState = requireText(
+        checklistRow.checklist_state,
+        "deliverable checklist state",
+      );
+      if (!isDeliverableChecklistState(checklistState)) {
+        throw new Error("Stored analysis has an invalid checklist state.");
+      }
+      checklistByDeliverableId.set(
+        requireText(checklistRow.deliverable_id, "deliverable id"),
+        checklistState,
+      );
+    }
+    const savedExtraction = extraction.analysisOutput
+      ? {
+          ...extraction,
+          analysisOutput: {
+            ...extraction.analysisOutput,
+            deliverables: extraction.analysisOutput.deliverables.map(
+              (deliverable) => ({
+                ...deliverable,
+                checklistState:
+                  checklistByDeliverableId.get(deliverable.id) ??
+                  deliverable.checklistState,
+              }),
+            ),
+          },
+        }
+      : extraction;
+    const createdAt = requireText(row.created_at, "creation date");
+    const reviewRows = this.database
+      .prepare(
+        "SELECT temporary_id, status, edited_description FROM analysis_review_items WHERE analysis_id = ? ORDER BY rowid",
+      )
+      .all(id);
+
+    const reviewItems = reviewRows.map((reviewRow) => {
+      const status = requireText(reviewRow.status, "review status");
+      if (!isReviewStatus(status)) {
+        throw new Error("Stored analysis has an invalid review status.");
+      }
+
+      const editedDescription = reviewRow.edited_description;
+      if (
+        editedDescription !== null &&
+        typeof editedDescription !== "string"
+      ) {
+        throw new Error("Stored analysis has an invalid edited description.");
+      }
+
+      return {
+        temporaryId: requireText(reviewRow.temporary_id, "candidate id"),
+        status,
+        editedDescription,
+      };
+    });
+
+    return {
+      id,
+      inputText,
+      extraction: savedExtraction,
+      createdAt,
+      reviewItems,
+    };
+  }
+}

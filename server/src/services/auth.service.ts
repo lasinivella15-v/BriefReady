@@ -1,0 +1,156 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import argon2 from "argon2";
+import { AuthRepository } from "../repositories/auth.repository.js";
+import type { AuthenticatedUser } from "../types/auth.types.js";
+import { ApiError } from "../utils/api-error.js";
+
+const sessionLifetimeMs = 7 * 24 * 60 * 60 * 1_000;
+
+export interface PasswordHasher {
+  hash(password: string): Promise<string>;
+  verify(passwordHash: string, password: string): Promise<boolean>;
+}
+
+export interface AuthServiceOptions {
+  passwordHasher?: PasswordHasher;
+  createSessionToken?: () => string;
+  now?: () => Date;
+}
+
+export interface AuthSessionResult {
+  user: AuthenticatedUser;
+  sessionToken: string;
+}
+
+const argon2idHasher: PasswordHasher = {
+  hash: (password) =>
+    argon2.hash(password, {
+      type: argon2.argon2id,
+      memoryCost: 65_536,
+      timeCost: 3,
+      parallelism: 1,
+    }),
+  verify: (passwordHash, password) => argon2.verify(passwordHash, password),
+};
+
+function hashSessionToken(sessionToken: string): string {
+  return createHash("sha256").update(sessionToken).digest("hex");
+}
+
+export class AuthService {
+  private readonly passwordHasher: PasswordHasher;
+  private readonly createSessionToken: () => string;
+  private readonly now: () => Date;
+
+  constructor(
+    private readonly authRepository: AuthRepository,
+    options: AuthServiceOptions = {},
+  ) {
+    this.passwordHasher = options.passwordHasher ?? argon2idHasher;
+    this.createSessionToken =
+      options.createSessionToken ??
+      (() => randomBytes(32).toString("hex"));
+    this.now = options.now ?? (() => new Date());
+  }
+
+  async signup(
+    email: string,
+    password: string,
+    previousSessionToken?: string,
+  ): Promise<AuthSessionResult> {
+    const passwordHash = await this.passwordHasher.hash(password);
+    const createdAt = this.now().toISOString();
+    const user = this.authRepository.createUser(
+      randomUUID(),
+      email,
+      passwordHash,
+      createdAt,
+    );
+
+    if (!user) {
+      throw new ApiError(
+        409,
+        "EMAIL_ALREADY_REGISTERED",
+        "An account with this email already exists. Try logging in.",
+      );
+    }
+
+    return this.createSession(user, previousSessionToken);
+  }
+
+  async login(
+    email: string,
+    password: string,
+    previousSessionToken?: string,
+  ): Promise<AuthSessionResult> {
+    const storedUser = this.authRepository.getUserByEmail(email);
+    if (!storedUser) {
+      await this.passwordHasher.hash(password);
+      throw this.invalidCredentialsError();
+    }
+
+    const passwordMatches = await this.passwordHasher.verify(
+      storedUser.passwordHash,
+      password,
+    );
+    if (!passwordMatches) {
+      throw this.invalidCredentialsError();
+    }
+
+    const user = {
+      id: storedUser.id,
+      email: storedUser.email,
+      createdAt: storedUser.createdAt,
+    };
+    return this.createSession(user, previousSessionToken);
+  }
+
+  authenticate(sessionToken: string): AuthenticatedUser | null {
+    return this.authRepository.getActiveSessionUser(
+      hashSessionToken(sessionToken),
+      this.now().toISOString(),
+    );
+  }
+
+  revokeSession(sessionToken: string): void {
+    this.authRepository.revokeSession(
+      hashSessionToken(sessionToken),
+      this.now().toISOString(),
+    );
+  }
+
+  private async createSession(
+    user: AuthenticatedUser,
+    previousSessionToken?: string,
+  ): Promise<AuthSessionResult> {
+    const sessionToken = this.createSessionToken();
+    if (!/^[a-f0-9]{64}$/.test(sessionToken)) {
+      throw new Error("Session token generator returned an invalid token.");
+    }
+
+    const createdAt = this.now();
+    const expiresAt = new Date(
+      createdAt.getTime() + sessionLifetimeMs,
+    ).toISOString();
+    this.authRepository.createSession(
+      hashSessionToken(sessionToken),
+      user.id,
+      createdAt.toISOString(),
+      expiresAt,
+    );
+
+    if (previousSessionToken && /^[a-f0-9]{64}$/.test(previousSessionToken)) {
+      this.revokeSession(previousSessionToken);
+    }
+
+    return { user, sessionToken };
+  }
+
+  private invalidCredentialsError(): ApiError {
+    return new ApiError(
+      401,
+      "INVALID_CREDENTIALS",
+      "Email or password is incorrect.",
+    );
+  }
+}

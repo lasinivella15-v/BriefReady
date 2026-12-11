@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="BriefReady turns informal client project requests into clear, structured requirements."
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#080b18" />
+    <script>
+      (function () {
+        var theme = "dark";
+        try {
+          var savedTheme = window.localStorage.getItem("briefready-theme");
+          if (savedTheme === "light" || savedTheme === "dark") {
+            theme = savedTheme;
+          }
+        } catch (error) {
+          console.error(
+            "BriefReady couldn't read the saved theme preference.",
+            error,
+          );
+        }
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+    <title>BriefReady — Make every brief clearer</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

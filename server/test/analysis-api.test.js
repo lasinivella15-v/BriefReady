@@ -1,0 +1,1466 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import express from "express";
+import { test } from "node:test";
+import healthRouter from "../dist/routes/health.routes.js";
+import { createAnalysisRouter } from "../dist/routes/analysis.routes.js";
+import { AnalysisRepository } from "../dist/repositories/analysis.repository.js";
+import { AuthRepository } from "../dist/repositories/auth.repository.js";
+import { AuthService } from "../dist/services/auth.service.js";
+import { createAuthRouter } from "../dist/routes/auth.routes.js";
+import {
+  errorHandler,
+  notFoundHandler,
+} from "../dist/middleware/error-handler.js";
+import { createAnalysisService } from "../dist/services/analysis.service.js";
+import { createClientPortalRouter } from "../dist/routes/client-portal.routes.js";
+
+const testPasswordHasher = {
+  async hash() {
+    return "$argon2id$v=19$m=65536,t=3,p=1$analysis-test-salt$analysis-test-hash";
+  },
+  async verify() {
+    return true;
+  },
+};
+
+function createCandidate(inputText, sourceQuotation, temporaryId) {
+  const startPosition = inputText.indexOf(sourceQuotation);
+
+  return {
+    temporaryId,
+    description:
+      sourceQuotation === "customers can view products"
+        ? "Customers can view bakery products."
+        : "Customers can place orders.",
+    category: "Functional Requirement",
+    statementNature: "Explicit Statement",
+    sourceQuotation,
+    startPosition,
+    endPosition: startPosition + sourceQuotation.length,
+    explanation: "The request explicitly says customers can view products.",
+    unresolvedDetails: [],
+    ambiguityForReview: null,
+    requiresHumanReview: false,
+  };
+}
+
+function createEvidence(inputText, quotation) {
+  const startPosition = inputText.indexOf(quotation);
+  return {
+    quotation,
+    startPosition,
+    endPosition: startPosition + quotation.length,
+  };
+}
+
+async function startTestServer(
+  analysisService,
+) {
+  const directory = mkdtempSync(join(tmpdir(), "briefready-analysis-api-"));
+  const databasePath = join(directory, "briefready.sqlite");
+  const analysisRepository = new AnalysisRepository(databasePath);
+  const app = express();
+  const authRepository = new AuthRepository(databasePath);
+  const authService = new AuthService(authRepository, {
+    passwordHasher: testPasswordHasher,
+  });
+  app.use(express.json({ limit: "100kb" }));
+  app.use("/api", healthRouter);
+  app.use(
+    "/api/v1/auth",
+    createAuthRouter(authService, false),
+  );
+  app.use(
+    "/api/v1/analyses",
+    createAnalysisRouter(
+      analysisService,
+      analysisRepository,
+      authService,
+      false,
+    ),
+  );
+  app.use(
+    "/api/v1/client-portals",
+    createClientPortalRouter(analysisRepository),
+  );
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  const server = createServer(app);
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    databasePath,
+    close: async () => {
+      try {
+        await new Promise((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        });
+      } finally {
+        analysisRepository.close();
+        authRepository.close();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    analysisRepository,
+  };
+}
+
+async function createUserSession(server, email = "owner@example.test") {
+  const response = await fetch(`${server.baseUrl}/api/v1/auth/signup`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      email,
+      password: "correct horse battery staple",
+    }),
+  });
+  assert.equal(response.status, 201);
+  const body = await response.json();
+  const setCookie = response.headers.get("set-cookie");
+  assert.ok(setCookie);
+  const cookie = setCookie.split(";")[0];
+  return { cookie, user: body.user };
+}
+
+test("POST returns original input and a mocked extraction", async (context) => {
+  const inputText =
+    "  I need a bakery website where customers can view products and place orders. \n";
+  let generateCallCount = 0;
+  const analyze = createAnalysisService({
+    apiKey: "test-key",
+    model: "test-model",
+    generateText: async (request) => {
+      generateCallCount += 1;
+      assert.equal(request.originalInputText, inputText);
+      assert.equal(request.model, "test-model");
+      const candidates = [
+        createCandidate(
+          inputText,
+          "customers can view products",
+          "candidate-1",
+        ),
+        createCandidate(inputText, "place orders", "candidate-2"),
+      ];
+      return JSON.stringify({
+        candidates,
+        analysisOutput: {
+          version: 1,
+          projectBrief: {
+            objective: {
+              text: "Build a bakery website.",
+              statementNature: "fact",
+              sourceReferences: [
+                createEvidence(inputText, "bakery website"),
+              ],
+              requiresHumanReview: false,
+            },
+            scope: null,
+            targetUsers: [
+              {
+                text: "Customers",
+                statementNature: "fact",
+                sourceReferences: [createEvidence(inputText, "customers")],
+                requiresHumanReview: false,
+              },
+            ],
+            keyCapabilities: [],
+            constraints: [],
+          },
+          requirements: candidates.map((candidate, index) => ({
+            id: `requirement-${index + 1}`,
+            candidateTemporaryId: candidate.temporaryId,
+            description: candidate.description,
+            category: "Functional",
+            statementNature: "fact",
+            sourceReferences: [
+              createEvidence(inputText, candidate.sourceQuotation),
+            ],
+            requiresHumanReview: false,
+          })),
+          deliverables: [],
+          clarifications: [
+            {
+              id: "clarification-payment",
+              question: "Which payment methods should be supported?",
+              relatedRequirementIds: ["requirement-2"],
+              sourceReferences: [createEvidence(inputText, "place orders")],
+              reason: "The request does not specify payment methods.",
+            },
+          ],
+        },
+        qualityReview: { version: 1, findings: [] },
+      });
+    },
+  });
+
+  const server = await startTestServer(analyze);
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+
+  const healthResponse = await fetch(`${server.baseUrl}/api/health`);
+  assert.equal(healthResponse.status, 200);
+  assert.equal((await healthResponse.json()).status, "ok");
+
+  const response = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ inputText }),
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.inputText, inputText);
+  assert.equal(generateCallCount, 1);
+  assert.equal(
+    body.extraction.candidates[0].sourceReferenceCheck.quotation,
+    "exact_match",
+  );
+  assert.equal(
+    body.extraction.candidates[0].sourceReferenceCheck.positions,
+    "matches_quote",
+  );
+  assert.equal(body.extraction.candidates.length, 2);
+  assert.equal(body.extraction.analysisOutput.version, 1);
+  assert.deepEqual(body.extraction.qualityReview, {
+    version: 1,
+    findings: [],
+  });
+  assert.equal(
+    body.extraction.analysisOutput.requirements[0].candidateTemporaryId,
+    body.extraction.candidates[0].temporaryId,
+  );
+  assert.equal(typeof body.id, "string");
+  assert.equal(body.reviewItems.length, 2);
+  assert.equal(body.reviewItems[0].status, "pending");
+  assert.equal(
+    server.analysisRepository.getByIdForUser(body.id, user.id)?.id,
+    body.id,
+  );
+  assert.equal(
+    body.extraction.candidates.some((candidate) =>
+      /online payment|delivery|registration|admin dashboard/i.test(
+        candidate.description,
+      ),
+    ),
+    false,
+  );
+  assert.equal("priority" in body.extraction.candidates[0], false);
+  assert.equal("evidenceSupport" in body.extraction.candidates[0], false);
+});
+
+test("latest analysis restores saved review decisions without calling Gemini", async (context) => {
+  const inputText =
+    "I need a bakery website where customers can view products and place orders.";
+  let generateCallCount = 0;
+  const analyze = async () => {
+    generateCallCount += 1;
+    return {
+      candidates: [
+        {
+          ...createCandidate(inputText, "customers can view products", "candidate-1"),
+          sourceReferenceCheck: {
+            quotation: "exact_match",
+            positions: "matches_quote",
+          },
+        },
+        {
+          ...createCandidate(inputText, "place orders", "candidate-2"),
+          sourceReferenceCheck: {
+            quotation: "exact_match",
+            positions: "matches_quote",
+          },
+        },
+      ],
+    };
+  };
+  const server = await startTestServer(analyze);
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+
+  const postResponse = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ inputText }),
+  });
+  const created = await postResponse.json();
+  assert.equal(postResponse.status, 200);
+  assert.equal(generateCallCount, 1);
+
+  const reviewItems = [
+    {
+      temporaryId: "candidate-1",
+      status: "accepted",
+      editedDescription: "Customers can browse bakery products.",
+    },
+    {
+      temporaryId: "candidate-2",
+      status: "rejected",
+      editedDescription: null,
+    },
+  ];
+  const updateResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/review`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ reviewItems }),
+    },
+  );
+  const updated = await updateResponse.json();
+  assert.equal(updateResponse.status, 200);
+  assert.deepEqual(updated.reviewItems, reviewItems);
+
+  const historyResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/review/history`,
+    { headers: { cookie } },
+  );
+  const history = await historyResponse.json();
+  assert.equal(historyResponse.status, 200);
+  assert.equal(history.analysisId, created.id);
+  assert.equal(history.events.length, 2);
+  assert.equal(history.events[0].candidateTemporaryId, "candidate-1");
+  assert.equal(history.events[0].actorUserId, user.id);
+  assert.equal(history.events[0].actorEmail, user.email);
+  assert.equal(history.events[0].eventType, "status_and_description_changed");
+  assert.equal(history.events[0].beforeStatus, "pending");
+  assert.equal(history.events[0].afterStatus, "accepted");
+  assert.equal(
+    history.events[0].beforeDescription,
+    "Customers can view bakery products.",
+  );
+  assert.equal(
+    history.events[0].afterDescription,
+    "Customers can browse bakery products.",
+  );
+  assert.equal(history.events[1].candidateTemporaryId, "candidate-2");
+  assert.equal(history.events[1].eventType, "status_changed");
+
+  const latestResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/latest`,
+    { headers: { cookie } },
+  );
+  const latest = await latestResponse.json();
+  assert.equal(latestResponse.status, 200);
+  assert.equal(latest.analysis.id, created.id);
+  assert.equal(latest.analysis.inputText, inputText);
+  assert.deepEqual(latest.analysis.reviewItems, reviewItems);
+  assert.equal(
+    latest.analysis.extraction.candidates[0].description,
+    "Customers can view bakery products.",
+  );
+  assert.equal(generateCallCount, 1);
+});
+
+test("review updates reject unknown candidate sets and analysis identifiers", async (context) => {
+  const server = await startTestServer(async () => ({
+    candidates: [
+      {
+        ...createCandidate(
+          "customers can view products.",
+          "customers can view products",
+          "candidate-1",
+        ),
+        sourceReferenceCheck: {
+          quotation: "exact_match",
+          positions: "matches_quote",
+        },
+      },
+    ],
+  }));
+  context.after(() => server.close());
+  const { cookie } = await createUserSession(server);
+
+  const postResponse = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({
+      inputText: "customers can view products.",
+    }),
+  });
+  const created = await postResponse.json();
+  const invalidReviewResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/review`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        reviewItems: [
+          {
+            temporaryId: "unexpected-candidate",
+            status: "accepted",
+            editedDescription: null,
+          },
+        ],
+      }),
+    },
+  );
+  const invalidReview = await invalidReviewResponse.json();
+  assert.equal(invalidReviewResponse.status, 400);
+  assert.equal(invalidReview.error.code, "INVALID_REVIEW_UPDATE");
+
+  const invalidIdResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/not-a-uuid/review`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ reviewItems: [] }),
+    },
+  );
+  assert.equal(invalidIdResponse.status, 400);
+});
+
+test("empty and whitespace-only requests fail before extraction", async (context) => {
+  let analyzeCallCount = 0;
+  const server = await startTestServer(async () => {
+    analyzeCallCount += 1;
+    return { candidates: [] };
+  });
+  context.after(() => server.close());
+  const { cookie } = await createUserSession(server);
+
+  for (const requestBody of [
+    {},
+    { inputText: 42 },
+    { inputText: "" },
+    { inputText: " \t\r\n " },
+  ]) {
+    const response = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify(requestBody),
+    });
+    const body = await response.json();
+
+    assert.equal(response.status, 400);
+    assert.equal(body.error.code, "VALIDATION_ERROR");
+  }
+
+  assert.equal(analyzeCallCount, 0);
+});
+
+test("malformed JSON receives a structured error", async (context) => {
+  const server = await startTestServer(async () => ({ candidates: [] }));
+  context.after(() => server.close());
+  const { cookie } = await createUserSession(server);
+
+  const response = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: '{"inputText":',
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(body.error.code, "INVALID_JSON");
+});
+
+test("analysis routes require an authenticated session", async (context) => {
+  const server = await startTestServer(async () => ({ candidates: [] }));
+  context.after(() => server.close());
+
+  const analysisId = "00000000-0000-4000-8000-000000000001";
+  const requests = [
+    fetch(`${server.baseUrl}/api/v1/analyses`),
+    fetch(`${server.baseUrl}/api/v1/analyses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ inputText: "Allow customers to browse." }),
+    }),
+    fetch(`${server.baseUrl}/api/v1/analyses/latest`),
+    fetch(`${server.baseUrl}/api/v1/analyses/${analysisId}`),
+    fetch(`${server.baseUrl}/api/v1/analyses/${analysisId}/review`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ reviewItems: [] }),
+    }),
+    fetch(
+      `${server.baseUrl}/api/v1/analyses/${analysisId}/deliverables/deliverable-1`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ checklistState: "complete" }),
+      },
+    ),
+  ];
+
+  for (const response of await Promise.all(requests)) {
+    const body = await response.json();
+    assert.equal(response.status, 401);
+    assert.equal(body.error.code, "UNAUTHENTICATED");
+  }
+});
+
+test("deliverable checklist updates are independent and restricted to the analysis owner", async (context) => {
+  const server = await startTestServer(async () => {
+    throw new Error("Checklist tests must not invoke analysis generation.");
+  });
+  context.after(() => server.close());
+  const owner = await createUserSession(server, "checklist-owner@example.test");
+  const other = await createUserSession(server, "checklist-other@example.test");
+  const inputText = "Customers can view products and place orders.";
+  const viewQuotation = "view products";
+  const orderQuotation = "place orders";
+  const candidate = {
+    ...createCandidate(inputText, viewQuotation, "stable-candidate-1"),
+    sourceReferenceCheck: {
+      quotation: "exact_match",
+      positions: "matches_quote",
+    },
+  };
+  const extraction = {
+    candidates: [candidate],
+    analysisOutput: {
+      version: 1,
+      projectBrief: {
+        objective: null,
+        scope: null,
+        targetUsers: [],
+        keyCapabilities: [],
+        constraints: [],
+      },
+      requirements: [
+        {
+          id: "requirement-products",
+          candidateTemporaryId: candidate.temporaryId,
+          description: "Customers can view products.",
+          category: "Functional",
+          statementNature: "fact",
+          sourceReferences: [createEvidence(inputText, viewQuotation)],
+          requiresHumanReview: false,
+        },
+      ],
+      deliverables: [
+        {
+          id: "deliverable-products",
+          candidateTemporaryId: candidate.temporaryId,
+          description: "Product browsing.",
+          sourceReferences: [createEvidence(inputText, viewQuotation)],
+          checklistState: "pending",
+        },
+        {
+          id: "deliverable-orders",
+          candidateTemporaryId: candidate.temporaryId,
+          description: "Online ordering.",
+          sourceReferences: [createEvidence(inputText, orderQuotation)],
+          checklistState: "pending",
+        },
+      ],
+      clarifications: [],
+    },
+  };
+  const created = server.analysisRepository.saveAnalysis(
+    inputText,
+    extraction,
+    owner.user.id,
+  );
+  const legacy = server.analysisRepository.saveAnalysis(
+    inputText,
+    { candidates: [candidate] },
+    owner.user.id,
+  );
+
+  const unauthenticatedResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/deliverables/deliverable-products`,
+    {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ checklistState: "complete" }),
+    },
+  );
+  assert.equal(unauthenticatedResponse.status, 401);
+
+  const firstUpdateResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/deliverables/deliverable-products`,
+    {
+      method: "PATCH",
+      headers: {
+        "content-type": "application/json",
+        cookie: owner.cookie,
+      },
+      body: JSON.stringify({ checklistState: "complete" }),
+    },
+  );
+  const firstUpdate = await firstUpdateResponse.json();
+  assert.equal(firstUpdateResponse.status, 200);
+  assert.deepEqual(
+    firstUpdate.extraction.analysisOutput.deliverables.map(
+      ({ id, checklistState }) => ({ id, checklistState }),
+    ),
+    [
+      { id: "deliverable-products", checklistState: "complete" },
+      { id: "deliverable-orders", checklistState: "pending" },
+    ],
+  );
+  assert.equal(firstUpdate.extraction.candidates[0].temporaryId, "stable-candidate-1");
+  assert.equal(firstUpdate.reviewItems[0].status, "pending");
+
+  const otherUpdateResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/deliverables/deliverable-orders`,
+    {
+      method: "PATCH",
+      headers: {
+        "content-type": "application/json",
+        cookie: other.cookie,
+      },
+      body: JSON.stringify({ checklistState: "complete" }),
+    },
+  );
+  assert.equal(otherUpdateResponse.status, 404);
+
+  const ownerAfterOtherAttempt = await server.analysisRepository.getByIdForUser(
+    created.id,
+    owner.user.id,
+  );
+  assert.equal(
+    ownerAfterOtherAttempt.extraction.analysisOutput.deliverables[1]
+      .checklistState,
+    "pending",
+  );
+
+  const secondUpdateResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/deliverables/deliverable-orders`,
+    {
+      method: "PATCH",
+      headers: {
+        "content-type": "application/json",
+        cookie: owner.cookie,
+      },
+      body: JSON.stringify({ checklistState: "complete" }),
+    },
+  );
+  const secondUpdate = await secondUpdateResponse.json();
+  assert.equal(secondUpdateResponse.status, 200);
+  assert.deepEqual(
+    secondUpdate.extraction.analysisOutput.deliverables.map(
+      ({ checklistState }) => checklistState,
+    ),
+    ["complete", "complete"],
+  );
+
+  const invalidStateResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/deliverables/deliverable-orders`,
+    {
+      method: "PATCH",
+      headers: {
+        "content-type": "application/json",
+        cookie: owner.cookie,
+      },
+      body: JSON.stringify({ checklistState: "finished" }),
+    },
+  );
+  assert.equal(invalidStateResponse.status, 400);
+
+  const legacyResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${legacy.id}/deliverables/deliverable-products`,
+    {
+      method: "PATCH",
+      headers: {
+        "content-type": "application/json",
+        cookie: owner.cookie,
+      },
+      body: JSON.stringify({ checklistState: "complete" }),
+    },
+  );
+  const legacyBody = await legacyResponse.json();
+  assert.equal(legacyResponse.status, 404);
+  assert.equal(legacyBody.error.code, "DELIVERABLE_NOT_FOUND");
+  assert.equal(
+    server.analysisRepository.getByIdForUser(legacy.id, owner.user.id)
+      .extraction.analysisOutput,
+    undefined,
+  );
+});
+
+test("analysis history returns an empty user-scoped page", async (context) => {
+  const server = await startTestServer(async () => ({ candidates: [] }));
+  context.after(() => server.close());
+  const { cookie } = await createUserSession(server);
+
+  const response = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+    headers: { cookie },
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(body, {
+    analyses: [],
+    pagination: {
+      limit: 20,
+      offset: 0,
+      total: 0,
+      hasMore: false,
+    },
+  });
+});
+
+test("analysis history is isolated, newest-first, stable, and paginated", async (context) => {
+  const server = await startTestServer(async (inputText) => ({
+    candidates: [
+      {
+        ...createCandidate(inputText, inputText, "candidate-1"),
+        sourceReferenceCheck: {
+          quotation: "exact_match",
+          positions: "matches_quote",
+        },
+      },
+    ],
+  }));
+  context.after(() => server.close());
+  const owner = await createUserSession(server, "history-owner@example.test");
+  const other = await createUserSession(server, "history-other@example.test");
+
+  async function createAnalysis(cookie, inputText) {
+    const response = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ inputText }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+
+  const first = await createAnalysis(
+    owner.cookie,
+    "First project needs clear requirements.",
+  );
+  const second = await createAnalysis(
+    owner.cookie,
+    "Second project needs a concise project description.",
+  );
+  const third = await createAnalysis(
+    owner.cookie,
+    "Third project needs one final review.",
+  );
+  await createAnalysis(
+    other.cookie,
+    "Another user's project must remain private.",
+  );
+
+  const updateResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${third.id}/review`,
+    {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        cookie: owner.cookie,
+      },
+      body: JSON.stringify({
+        reviewItems: [
+          {
+            temporaryId: "candidate-1",
+            status: "accepted",
+            editedDescription: null,
+          },
+        ],
+      }),
+    },
+  );
+  assert.equal(updateResponse.status, 200);
+
+  const database = new DatabaseSync(server.databasePath);
+  database
+    .prepare("UPDATE analyses SET created_at = ? WHERE user_id = ?")
+    .run("2026-12-01T00:00:00.000Z", owner.user.id);
+  database.close();
+
+  const firstPageResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?limit=2&offset=0`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const firstPage = await firstPageResponse.json();
+  assert.equal(firstPageResponse.status, 200);
+  assert.deepEqual(
+    firstPage.analyses.map((analysis) => analysis.id),
+    [third.id, second.id],
+  );
+  assert.deepEqual(firstPage.pagination, {
+    limit: 2,
+    offset: 0,
+    total: 3,
+    hasMore: true,
+  });
+  assert.deepEqual(firstPage.analyses[0], {
+    id: third.id,
+    description: "Third project needs one final review.",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    status: "reviewed",
+    requirementCount: 1,
+  });
+  assert.equal(firstPage.analyses[1].status, "needs_review");
+
+  const secondPageResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?limit=2&offset=2`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const secondPage = await secondPageResponse.json();
+  assert.equal(secondPageResponse.status, 200);
+  assert.deepEqual(
+    secondPage.analyses.map((analysis) => analysis.id),
+    [first.id],
+  );
+  assert.equal(secondPage.pagination.total, 3);
+  assert.equal(secondPage.pagination.hasMore, false);
+
+  const searchResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?search=concise`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const searchPage = await searchResponse.json();
+  assert.equal(searchResponse.status, 200);
+  assert.equal(searchPage.pagination.total, 1);
+  assert.equal(searchPage.analyses[0].id, second.id);
+
+  const statusResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?status=needs_review`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const statusPage = await statusResponse.json();
+  assert.equal(statusResponse.status, 200);
+  assert.equal(statusPage.pagination.total, 2);
+  assert.deepEqual(
+    statusPage.analyses.map((analysis) => analysis.id),
+    [second.id, first.id],
+  );
+
+  const combinedFilterResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?search=final&status=reviewed`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const combinedFilterPage = await combinedFilterResponse.json();
+  assert.equal(combinedFilterResponse.status, 200);
+  assert.equal(combinedFilterPage.pagination.total, 1);
+  assert.equal(combinedFilterPage.analyses[0].id, third.id);
+
+  const privateSearchResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?search=Another%20user`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const privateSearchPage = await privateSearchResponse.json();
+  assert.equal(privateSearchResponse.status, 200);
+  assert.equal(privateSearchPage.pagination.total, 0);
+
+  const otherHistoryResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses`,
+    { headers: { cookie: other.cookie } },
+  );
+  const otherHistory = await otherHistoryResponse.json();
+  assert.equal(otherHistoryResponse.status, 200);
+  assert.equal(otherHistory.pagination.total, 1);
+  assert.equal(otherHistory.analyses.length, 1);
+  assert.notEqual(otherHistory.analyses[0].id, first.id);
+  assert.equal(
+    JSON.stringify(otherHistory).includes("First project"),
+    false,
+  );
+});
+
+test("analysis history rejects unsafe pagination values", async (context) => {
+  const server = await startTestServer(async () => ({ candidates: [] }));
+  context.after(() => server.close());
+  const { cookie } = await createUserSession(server);
+
+  for (const query of [
+    "?limit=0",
+    "?limit=101",
+    "?offset=-1",
+    "?offset=1000001",
+    "?limit=1.5",
+    "?status=unknown",
+    `?search=${"x".repeat(201)}`,
+  ]) {
+    const response = await fetch(
+      `${server.baseUrl}/api/v1/analyses${query}`,
+      { headers: { cookie } },
+    );
+    const body = await response.json();
+    assert.equal(response.status, 400, query);
+    assert.equal(body.error.code, "INVALID_HISTORY_PAGINATION", query);
+  }
+});
+
+test("analysis creation, retrieval, and review updates are isolated per user", async (context) => {
+  const inputText = "Customers can view bakery products.";
+  const server = await startTestServer(async () => {
+    const candidate = {
+      ...createCandidate(
+        inputText,
+        "Customers can view bakery products",
+        "candidate-1",
+      ),
+      sourceReferenceCheck: {
+        quotation: "exact_match",
+        positions: "matches_quote",
+      },
+    };
+    const evidence = createEvidence(
+      inputText,
+      "Customers can view bakery products",
+    );
+    return {
+      candidates: [candidate],
+      analysisOutput: {
+        version: 1,
+        projectBrief: {
+          objective: {
+            text: "Customers can view bakery products.",
+            statementNature: "fact",
+            sourceReferences: [evidence],
+            requiresHumanReview: false,
+          },
+          scope: null,
+          targetUsers: [],
+          keyCapabilities: [],
+          constraints: [],
+        },
+        requirements: [
+          {
+            id: "requirement-1",
+            candidateTemporaryId: candidate.temporaryId,
+            description: candidate.description,
+            category: "Functional",
+            statementNature: "fact",
+            sourceReferences: [evidence],
+            requiresHumanReview: false,
+          },
+        ],
+        deliverables: [],
+        clarifications: [],
+      },
+      qualityReview: { version: 1, findings: [] },
+    };
+  });
+  context.after(() => server.close());
+  const owner = await createUserSession(server, "owner@example.test");
+  const other = await createUserSession(server, "other@example.test");
+
+  const ownerCreateResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie: owner.cookie,
+      },
+      body: JSON.stringify({ inputText }),
+    },
+  );
+  const ownerAnalysis = await ownerCreateResponse.json();
+  assert.equal(ownerCreateResponse.status, 200);
+  assert.equal(
+    server.analysisRepository.getByIdForUser(ownerAnalysis.id, owner.user.id)
+      ?.id,
+    ownerAnalysis.id,
+  );
+  assert.deepEqual(ownerAnalysis.extraction.qualityReview.findings, []);
+
+  const [
+    ownerReadResponse,
+    otherReadResponse,
+    ownerLatestResponse,
+    otherLatestResponse,
+  ] =
+    await Promise.all([
+      fetch(`${server.baseUrl}/api/v1/analyses/${ownerAnalysis.id}`, {
+        headers: { cookie: owner.cookie },
+      }),
+      fetch(`${server.baseUrl}/api/v1/analyses/${ownerAnalysis.id}`, {
+        headers: { cookie: other.cookie },
+      }),
+      fetch(`${server.baseUrl}/api/v1/analyses/latest`, {
+        headers: { cookie: owner.cookie },
+      }),
+      fetch(`${server.baseUrl}/api/v1/analyses/latest`, {
+        headers: { cookie: other.cookie },
+      }),
+    ]);
+  assert.equal(ownerReadResponse.status, 200);
+  assert.equal(otherReadResponse.status, 404);
+  const ownerRead = await ownerReadResponse.json();
+  assert.deepEqual(ownerRead.extraction.qualityReview.findings, []);
+  assert.equal(
+    (await ownerLatestResponse.json()).analysis.id,
+    ownerAnalysis.id,
+  );
+  assert.equal(otherLatestResponse.status, 200);
+  assert.equal((await otherLatestResponse.json()).analysis, null);
+
+  const crossUserReviewAttempts = [
+    { status: "accepted", editedDescription: null },
+    { status: "rejected", editedDescription: null },
+    { status: "pending", editedDescription: "Edited by another user." },
+  ];
+  for (const reviewItem of crossUserReviewAttempts) {
+    const response = await fetch(
+      `${server.baseUrl}/api/v1/analyses/${ownerAnalysis.id}/review`,
+      {
+        method: "PUT",
+        headers: {
+          "content-type": "application/json",
+          cookie: other.cookie,
+        },
+        body: JSON.stringify({
+          reviewItems: [{ temporaryId: "candidate-1", ...reviewItem }],
+        }),
+      },
+    );
+    assert.equal(response.status, 404);
+  }
+
+  const ownerAfterAttempt = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${ownerAnalysis.id}`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const ownerAnalysisAfterAttempt = await ownerAfterAttempt.json();
+  assert.equal(ownerAfterAttempt.status, 200);
+  assert.equal(ownerAnalysisAfterAttempt.reviewItems[0].status, "pending");
+  assert.equal(
+    ownerAnalysisAfterAttempt.reviewItems[0].editedDescription,
+    null,
+  );
+
+  const otherHistoryResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${ownerAnalysis.id}/review/history`,
+    { headers: { cookie: other.cookie } },
+  );
+  assert.equal(otherHistoryResponse.status, 404);
+  const ownerHistoryResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${ownerAnalysis.id}/review/history`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(ownerHistoryResponse.status, 200);
+  const ownerHistory = await ownerHistoryResponse.json();
+  assert.equal(ownerHistory.events.length, 0);
+});
+
+test("authenticated users cannot access legacy analyses without an owner", async (context) => {
+  const inputText = "Customers can view bakery products.";
+  const server = await startTestServer(async () => ({ candidates: [] }));
+  context.after(() => server.close());
+  const user = await createUserSession(server);
+  const legacy = server.analysisRepository.saveAnalysis(inputText, {
+    candidates: [
+      {
+        ...createCandidate(
+          inputText,
+          "Customers can view bakery products",
+          "candidate-1",
+        ),
+        sourceReferenceCheck: {
+          quotation: "exact_match",
+          positions: "matches_quote",
+        },
+      },
+    ],
+  });
+
+  const [latestResponse, legacyResponse, legacyReviewResponse] =
+    await Promise.all([
+      fetch(`${server.baseUrl}/api/v1/analyses/latest`, {
+        headers: { cookie: user.cookie },
+      }),
+      fetch(`${server.baseUrl}/api/v1/analyses/${legacy.id}`, {
+        headers: { cookie: user.cookie },
+      }),
+      fetch(`${server.baseUrl}/api/v1/analyses/${legacy.id}/review`, {
+        method: "PUT",
+        headers: {
+          "content-type": "application/json",
+          cookie: user.cookie,
+        },
+        body: JSON.stringify({
+          reviewItems: [
+            {
+              temporaryId: "candidate-1",
+              status: "accepted",
+              editedDescription: null,
+            },
+          ],
+        }),
+      }),
+    ]);
+  assert.equal(latestResponse.status, 200);
+  assert.equal((await latestResponse.json()).analysis, null);
+  assert.equal(legacyResponse.status, 404);
+  assert.equal(legacyReviewResponse.status, 404);
+});
+
+function createProviderFailure(status, providerStatus, providerMessage) {
+  const providerError = Object.assign(
+    new Error("Provider request failed"),
+    {
+      status,
+      error: {
+        status: providerStatus,
+        message: providerMessage,
+      },
+    },
+  );
+
+  return createAnalysisService({
+    apiKey: "test-key",
+    model: "test-model",
+    generateText: async () => {
+      throw providerError;
+    },
+  });
+}
+
+async function postAnalysis(server, cookie) {
+  return fetch(`${server.baseUrl}/api/v1/analyses`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ inputText: "Allow users to reset passwords." }),
+  });
+}
+
+test("development provider errors include only safe diagnostic code and status", async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const originalConsoleError = console.error;
+  process.env.NODE_ENV = "development";
+  console.error = () => {};
+
+  try {
+    const server = await startTestServer(
+      createProviderFailure(
+        503,
+        "UNAVAILABLE",
+        "Sensitive provider response marker",
+      ),
+    );
+
+    try {
+      const { cookie } = await createUserSession(server);
+      const response = await postAnalysis(server, cookie);
+      const body = await response.json();
+      const serializedBody = JSON.stringify(body);
+
+      assert.equal(response.status, 502);
+      assert.deepEqual(body.error.diagnostic, {
+        providerCode: "UNAVAILABLE",
+        providerStatus: 503,
+      });
+      assert.equal(
+        body.error.message,
+        "The requirement extraction service could not complete the request.",
+      );
+      assert.equal(
+        serializedBody.includes("Sensitive provider response marker"),
+        false,
+      );
+    } finally {
+      await server.close();
+    }
+  } finally {
+    console.error = originalConsoleError;
+    if (previousNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+  }
+});
+
+test("client invitations isolate portal access and persist owner-reviewed answers", async (context) => {
+  const inputText =
+    "I need a bakery website where customers can place orders.";
+  const server = await startTestServer(async () => ({
+    candidates: [
+      {
+        ...createCandidate(inputText, "customers can place orders", "candidate-1"),
+        sourceReferenceCheck: {
+          quotation: "exact_match",
+          positions: "matches_quote",
+        },
+      },
+    ],
+    analysisOutput: {
+      version: 1,
+      projectBrief: {
+        objective: null,
+        scope: null,
+        targetUsers: [],
+        keyCapabilities: [],
+        constraints: [],
+      },
+      requirements: [],
+      deliverables: [],
+      clarifications: [
+        {
+          id: "clarification-payment",
+          question: "Which payment methods should be supported?",
+          reason: "Payment methods were not specified.",
+          relatedRequirementIds: [],
+          sourceReferences: [createEvidence(inputText, "place orders")],
+        },
+      ],
+    },
+    qualityReview: { version: 1, findings: [] },
+  }));
+  context.after(() => server.close());
+  const owner = await createUserSession(server, "portal-owner@example.test");
+  const other = await createUserSession(server, "portal-other@example.test");
+
+  const createdResponse = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({ inputText }),
+  });
+  assert.equal(createdResponse.status, 200);
+  const created = await createdResponse.json();
+
+  const createInvitationResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/client-invitations`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: owner.cookie },
+      body: JSON.stringify({
+        invitedEmail: "client@example.test",
+        expiresInHours: 24,
+      }),
+    },
+  );
+  assert.equal(createInvitationResponse.status, 201);
+  const invitation = await createInvitationResponse.json();
+  assert.ok(invitation.rawToken);
+  assert.notEqual(
+    invitation.rawToken,
+    invitation.rawToken.includes("token_hash") ? invitation.rawToken : "",
+  );
+
+  const portalResponse = await fetch(
+    `${server.baseUrl}/api/v1/client-portals/${invitation.rawToken}`,
+  );
+  assert.equal(portalResponse.status, 200);
+  const portal = await portalResponse.json();
+  assert.equal(portal.analysisId, created.id);
+  assert.equal(portal.inputText, inputText);
+  assert.equal(portal.clarifications[0].id, "clarification-payment");
+
+  const submitResponse = await fetch(
+    `${server.baseUrl}/api/v1/client-portals/${invitation.rawToken}/clarifications/clarification-payment`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ answerText: "Support card payments." }),
+    },
+  );
+  assert.equal(submitResponse.status, 200);
+  const submitted = await submitResponse.json();
+  assert.equal(submitted.answerText, "Support card payments.");
+  assert.equal(submitted.status, "submitted");
+
+  const ownerResponsesResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/clarification-responses`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(ownerResponsesResponse.status, 200);
+  const ownerResponses = await ownerResponsesResponse.json();
+  assert.equal(ownerResponses.responses.length, 1);
+  const responseId = ownerResponses.responses[0].id;
+
+  const otherResponsesResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/clarification-responses`,
+    { headers: { cookie: other.cookie } },
+  );
+  assert.equal(otherResponsesResponse.status, 404);
+
+  const markReviewedResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/clarification-responses/${responseId}/review`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie: owner.cookie },
+      body: JSON.stringify({
+        status: "reviewed",
+        note: null,
+      }),
+    },
+  );
+  assert.equal(markReviewedResponse.status, 200);
+  assert.equal((await markReviewedResponse.json()).status, "reviewed");
+
+  const acceptResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/clarification-responses/${responseId}/review`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie: owner.cookie },
+      body: JSON.stringify({
+        status: "accepted",
+        note: "Confirmed with the project owner.",
+      }),
+    },
+  );
+  assert.equal(acceptResponse.status, 200);
+  const accepted = await acceptResponse.json();
+  assert.equal(accepted.status, "accepted");
+  assert.equal(accepted.ownerNote, "Confirmed with the project owner.");
+
+  const refreshedResponsesResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/clarification-responses`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(refreshedResponsesResponse.status, 200);
+  const refreshedResponses = await refreshedResponsesResponse.json();
+  assert.equal(refreshedResponses.responses[0].status, "accepted");
+  assert.equal(
+    refreshedResponses.responses[0].ownerNote,
+    "Confirmed with the project owner.",
+  );
+
+  const lockedSubmitResponse = await fetch(
+    `${server.baseUrl}/api/v1/client-portals/${invitation.rawToken}/clarifications/clarification-payment`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ answerText: "This should be rejected." }),
+    },
+  );
+  assert.equal(lockedSubmitResponse.status, 410);
+
+  const requestChangesResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/clarification-responses/${responseId}/review`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie: owner.cookie },
+      body: JSON.stringify({
+        status: "requiring_clarification",
+        note: "Please include online payment options.",
+      }),
+    },
+  );
+  assert.equal(requestChangesResponse.status, 200);
+  const changesRequested = await requestChangesResponse.json();
+  assert.equal(changesRequested.status, "requiring_clarification");
+  assert.equal(
+    changesRequested.ownerNote,
+    "Please include online payment options.",
+  );
+
+  const clientRefreshResponse = await fetch(
+    `${server.baseUrl}/api/v1/client-portals/${invitation.rawToken}`,
+  );
+  assert.equal(clientRefreshResponse.status, 200);
+  const refreshedPortal = await clientRefreshResponse.json();
+  assert.equal(refreshedPortal.responses[0].status, "requiring_clarification");
+  assert.equal(
+    refreshedPortal.responses[0].ownerNote,
+    "Please include online payment options.",
+  );
+
+  const updatedAnswerResponse = await fetch(
+    `${server.baseUrl}/api/v1/client-portals/${invitation.rawToken}/clarifications/clarification-payment`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        answerText: "Support cash and online card payments.",
+      }),
+    },
+  );
+  assert.equal(updatedAnswerResponse.status, 200);
+  const updatedAnswer = await updatedAnswerResponse.json();
+  assert.equal(updatedAnswer.id, responseId);
+  assert.equal(updatedAnswer.status, "submitted");
+  assert.equal(
+    updatedAnswer.answerText,
+    "Support cash and online card payments.",
+  );
+
+  const ownerRefreshResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/clarification-responses`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(ownerRefreshResponse.status, 200);
+  const ownerRefresh = await ownerRefreshResponse.json();
+  assert.equal(ownerRefresh.responses[0].status, "submitted");
+  assert.equal(
+    ownerRefresh.responses[0].answerText,
+    "Support cash and online card payments.",
+  );
+
+  const expiryDatabase = new DatabaseSync(server.databasePath);
+  expiryDatabase
+    .prepare(
+      "UPDATE analysis_client_invitations SET expires_at = ? WHERE id = ?",
+    )
+    .run("2020-01-01T00:00:00.000Z", invitation.id);
+  expiryDatabase.close();
+  const expiredPortalResponse = await fetch(
+    `${server.baseUrl}/api/v1/client-portals/${invitation.rawToken}`,
+  );
+  assert.equal(expiredPortalResponse.status, 410);
+  const restoredExpiryDatabase = new DatabaseSync(server.databasePath);
+  restoredExpiryDatabase
+    .prepare(
+      "UPDATE analysis_client_invitations SET expires_at = ? WHERE id = ?",
+    )
+    .run("2099-01-01T00:00:00.000Z", invitation.id);
+  restoredExpiryDatabase.close();
+
+  const revokeResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/client-invitations/${invitation.id}`,
+    {
+      method: "DELETE",
+      headers: { cookie: owner.cookie },
+    },
+  );
+  assert.equal(revokeResponse.status, 204);
+
+  const revokedPortalResponse = await fetch(
+    `${server.baseUrl}/api/v1/client-portals/${invitation.rawToken}`,
+  );
+  assert.equal(revokedPortalResponse.status, 410);
+});
+
+test("production provider errors keep the response generic", async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+
+  try {
+    const server = await startTestServer(
+      createProviderFailure(
+        403,
+        "PERMISSION_DENIED",
+        "Sensitive provider response marker",
+      ),
+    );
+
+    try {
+      const { cookie } = await createUserSession(server);
+      const response = await postAnalysis(server, cookie);
+      const body = await response.json();
+      const serializedBody = JSON.stringify(body);
+
+      assert.equal(response.status, 502);
+      assert.equal(body.error.code, "GEMINI_REQUEST_FAILED");
+      assert.equal(
+        body.error.message,
+        "The requirement extraction service could not complete the request.",
+      );
+      assert.equal("diagnostic" in body.error, false);
+      assert.equal(
+        serializedBody.includes("Sensitive provider response marker"),
+        false,
+      );
+    } finally {
+      await server.close();
+    }
+  } finally {
+    if (previousNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+  }
+});
