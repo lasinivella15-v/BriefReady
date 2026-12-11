@@ -6,3 +6,8 @@ coverage/
 .env.*
 !.env.example
 npm-debug.log*
+# Local SQLite database files
+server/data/*.sqlite
+server/data/*.sqlite-*
+server/data/*.db
+server/data/*.db-*
