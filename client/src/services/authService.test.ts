@@ -82,6 +82,33 @@ describe("authService", () => {
     });
   });
 
+  it.each([
+    [
+      "WEAK_PASSWORD",
+      400,
+      "Choose a less common password that is harder to guess.",
+    ],
+    [
+      "COMPROMISED_PASSWORD",
+      400,
+      "This password appears in known data breaches. Please choose a different password.",
+    ],
+    [
+      "PASSWORD_CHECK_UNAVAILABLE",
+      503,
+      "We couldn't verify this password's safety right now. Please try again later.",
+    ],
+  ])("maps %s signup errors to clear user guidance", async (code, status, message) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ error: { code } }, status)),
+    );
+
+    await expect(
+      signup({ email: user.email, password: "a secure password" }),
+    ).rejects.toMatchObject({ code, status, message });
+  });
+
   it("clears the session by posting logout with credentials enabled", async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);

@@ -39,6 +39,10 @@ async function startAuthServer(
     passwordHasher: options.useRealPasswordHasher
       ? undefined
       : options.passwordHasher ?? new TestPasswordHasher(),
+    compromisedPasswordChecker:
+      options.compromisedPasswordChecker ?? {
+        isCompromised: async () => false,
+      },
     now: options.now,
   });
   const app = express();
@@ -149,6 +153,119 @@ test("signup rejects malformed email and passwords outside allowed length", asyn
   }
 
   assert.equal(server.repository.getUserByEmail("person@example.test"), null);
+});
+
+test("signup accepts a 12-character password without composition requirements", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+
+  const response = await postJson(server.baseUrl, "signup", {
+    email: "person@example.test",
+    password: "twelvechars!",
+  });
+
+  assert.equal(response.status, 201);
+  assert.ok(server.repository.getUserByEmail("person@example.test"));
+});
+
+test("signup accepts long password-manager passwords up to the supported limit", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+
+  const response = await postJson(server.baseUrl, "signup", {
+    email: "person@example.test",
+    password: randomBytes(64).toString("hex"),
+  });
+
+  assert.equal(response.status, 201);
+  assert.ok(server.repository.getUserByEmail("person@example.test"));
+});
+
+test("signup rejects common passwords without querying the breach service", async (context) => {
+  let checkCount = 0;
+  const server = await startAuthServer({
+    compromisedPasswordChecker: {
+      isCompromised: async () => {
+        checkCount += 1;
+        return false;
+      },
+    },
+  });
+  context.after(() => server.close());
+
+  const password = "Password123456";
+  const response = await postJson(
+    server.baseUrl,
+    "signup",
+    credentials("person@example.test", password),
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(body.error.code, "WEAK_PASSWORD");
+  assert.equal(checkCount, 0);
+  assert.equal(server.repository.getUserByEmail("person@example.test"), null);
+  assert.equal(JSON.stringify(body).includes(password), false);
+});
+
+test("signup rejects a compromised password without creating an account", async (context) => {
+  const server = await startAuthServer({
+    compromisedPasswordChecker: {
+      isCompromised: async () => true,
+    },
+  });
+  context.after(() => server.close());
+
+  const response = await postJson(server.baseUrl, "signup", credentials());
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(body.error.code, "COMPROMISED_PASSWORD");
+  assert.equal(server.repository.getUserByEmail("person@example.test"), null);
+  assert.equal(JSON.stringify(body).includes(credentials().password), false);
+});
+
+test("signup fails closed when the compromised-password check is unavailable", async (context) => {
+  const server = await startAuthServer({
+    compromisedPasswordChecker: {
+      isCompromised: async () => {
+        throw new Error("sensitive lookup details");
+      },
+    },
+  });
+  context.after(() => server.close());
+
+  const response = await postJson(server.baseUrl, "signup", credentials());
+  const body = await response.json();
+
+  assert.equal(response.status, 503);
+  assert.equal(body.error.code, "PASSWORD_CHECK_UNAVAILABLE");
+  assert.match(body.error.message, /try again later/i);
+  assert.equal(JSON.stringify(body).includes(credentials().password), false);
+  assert.equal(JSON.stringify(body).includes("sensitive lookup details"), false);
+  assert.equal(server.repository.getUserByEmail("person@example.test"), null);
+});
+
+test("existing accounts with common passwords can still log in", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+  const password = "Password123456";
+  const passwordHash = await new TestPasswordHasher().hash(password);
+  server.repository.createUser(
+    "existing-user",
+    "person@example.test",
+    passwordHash,
+    new Date().toISOString(),
+  );
+
+  const response = await postJson(
+    server.baseUrl,
+    "login",
+    credentials("person@example.test", password),
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(server.repository.getUserByEmail("person@example.test").id, "existing-user");
 });
 
 test("signup prevents duplicate email registrations case-insensitively", async (context) => {

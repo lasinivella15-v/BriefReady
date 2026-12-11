@@ -1,5 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import argon2 from "argon2";
+import {
+  createCompromisedPasswordChecker,
+  type CompromisedPasswordChecker,
+} from "./compromised-password.service.js";
+import { isCommonOrEasilyGuessedPassword } from "./password-policy.js";
 import { AuthRepository } from "../repositories/auth.repository.js";
 import type { AuthenticatedUser } from "../types/auth.types.js";
 import { ApiError } from "../utils/api-error.js";
@@ -19,6 +24,7 @@ export interface PasswordHasher {
 
 export interface AuthServiceOptions {
   passwordHasher?: PasswordHasher;
+  compromisedPasswordChecker?: CompromisedPasswordChecker;
   createSessionToken?: () => string;
   now?: () => Date;
 }
@@ -39,6 +45,7 @@ function hashSessionToken(sessionToken: string): string {
 
 export class AuthService {
   private readonly passwordHasher: PasswordHasher;
+  private readonly compromisedPasswordChecker: CompromisedPasswordChecker;
   private readonly createSessionToken: () => string;
   private readonly now: () => Date;
 
@@ -47,6 +54,9 @@ export class AuthService {
     options: AuthServiceOptions = {},
   ) {
     this.passwordHasher = options.passwordHasher ?? argon2idHasher;
+    this.compromisedPasswordChecker =
+      options.compromisedPasswordChecker ??
+      createCompromisedPasswordChecker();
     this.createSessionToken =
       options.createSessionToken ??
       (() => randomBytes(32).toString("hex"));
@@ -58,6 +68,33 @@ export class AuthService {
     password: string,
     previousSessionToken?: string,
   ): Promise<AuthSessionResult> {
+    if (isCommonOrEasilyGuessedPassword(password)) {
+      throw new ApiError(
+        400,
+        "WEAK_PASSWORD",
+        "Choose a less common password that is harder to guess.",
+      );
+    }
+
+    let compromised: boolean;
+    try {
+      compromised =
+        await this.compromisedPasswordChecker.isCompromised(password);
+    } catch {
+      throw new ApiError(
+        503,
+        "PASSWORD_CHECK_UNAVAILABLE",
+        "We couldn't verify this password's safety right now. Please try again later.",
+      );
+    }
+    if (compromised) {
+      throw new ApiError(
+        400,
+        "COMPROMISED_PASSWORD",
+        "This password appears in known data breaches. Please choose a different password.",
+      );
+    }
+
     const passwordHash = await this.passwordHasher.hash(password);
     const createdAt = this.now().toISOString();
     const user = this.authRepository.createUser(

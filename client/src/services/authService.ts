@@ -56,6 +56,15 @@ function friendlyError(status: number, code: string | null): string {
   if (code === "EMAIL_ALREADY_REGISTERED") {
     return "An account with this email already exists. Try logging in.";
   }
+  if (code === "WEAK_PASSWORD") {
+    return "Choose a less common password that is harder to guess.";
+  }
+  if (code === "COMPROMISED_PASSWORD") {
+    return "This password appears in known data breaches. Please choose a different password.";
+  }
+  if (code === "PASSWORD_CHECK_UNAVAILABLE") {
+    return "We couldn't verify this password's safety right now. Please try again later.";
+  }
   if (code === "INVALID_CREDENTIALS") {
     return "Email or password is incorrect.";
   }

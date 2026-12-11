@@ -84,7 +84,15 @@ interpretation is semantically correct.
   read by the backend and must never be placed in client code or client
   environment variables.
 - **Authentication:** Argon2id password hashing and opaque, seven-day
-  HttpOnly session cookies.
+  HttpOnly session cookies. New passwords must be 12–128 characters; signup
+  shows a length-and-pattern strength estimate without requiring character
+  classes.
+  The backend rejects common or easily guessed passwords and checks new
+  passwords with the Have I Been Pwned Pwned Passwords range API. It sends only
+  the first five characters of a locally computed SHA-1 hash and checks the
+  returned suffix locally. If that service is unavailable, signup fails with a
+  retry message instead of skipping the check. Passwords and complete hashes
+  are not sent to or logged for the lookup.
 - **Persistence:** SQLite stores accounts, sessions, analyses, candidate review
   decisions, and deliverable checklist states. Versioned migrations add schema
   changes.

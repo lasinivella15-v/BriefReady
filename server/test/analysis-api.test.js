@@ -70,6 +70,9 @@ async function startTestServer(
   const authRepository = new AuthRepository(databasePath);
   const authService = new AuthService(authRepository, {
     passwordHasher: testPasswordHasher,
+    compromisedPasswordChecker: {
+      isCompromised: async () => false,
+    },
   });
   app.use(express.json({ limit: "100kb" }));
   app.use("/api", healthRouter);
