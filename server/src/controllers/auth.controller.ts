@@ -1,5 +1,10 @@
 import type { RequestHandler } from "express";
-import { loginSchema, signupSchema } from "../schemas/auth.schema.js";
+import {
+  loginSchema,
+  passwordResetConfirmSchema,
+  passwordResetRequestSchema,
+  signupSchema,
+} from "../schemas/auth.schema.js";
 import type { AuthService } from "../services/auth.service.js";
 import type { AuthenticatedUser } from "../types/auth.types.js";
 import { ApiError } from "../utils/api-error.js";
@@ -76,6 +81,59 @@ export function createLoginController(
       );
       setSessionCookie(response, session.sessionToken, secureCookies);
       sendUser(response, session.user);
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
+export function createPasswordResetRequestController(
+  authService: AuthService,
+): RequestHandler {
+  return async (request, response, next) => {
+    const requestStartedAt = Date.now();
+    const parsedBody = passwordResetRequestSchema.safeParse(request.body);
+    if (!parsedBody.success) {
+      sendCredentialValidationError(response, parsedBody.error.issues);
+      return;
+    }
+
+    try {
+      await authService.requestPasswordReset(parsedBody.data.email);
+      const minimumResponseTimeMs = 250;
+      const remainingDelayMs =
+        minimumResponseTimeMs - (Date.now() - requestStartedAt);
+      if (remainingDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, remainingDelayMs));
+      }
+      response.status(202).json({
+        message:
+          "If an account exists for that email, a password reset link will be sent.",
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
+export function createPasswordResetConfirmController(
+  authService: AuthService,
+): RequestHandler {
+  return async (request, response, next) => {
+    const parsedBody = passwordResetConfirmSchema.safeParse(request.body);
+    if (!parsedBody.success) {
+      sendCredentialValidationError(response, parsedBody.error.issues);
+      return;
+    }
+
+    try {
+      await authService.resetPassword(
+        parsedBody.data.token,
+        parsedBody.data.password,
+      );
+      response.status(200).json({
+        message: "Password reset. Sign in with your new password.",
+      });
     } catch (error) {
       next(error);
     }

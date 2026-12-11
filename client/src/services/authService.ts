@@ -65,6 +65,9 @@ function friendlyError(status: number, code: string | null): string {
   if (code === "PASSWORD_CHECK_UNAVAILABLE") {
     return "We couldn't verify this password's safety right now. Please try again later.";
   }
+  if (code === "INVALID_PASSWORD_RESET_TOKEN") {
+    return "This password reset link is invalid or expired. Request a new link.";
+  }
   if (code === "INVALID_CREDENTIALS") {
     return "Email or password is incorrect.";
   }
@@ -145,6 +148,25 @@ export async function login(
     credentialRequest(credentials),
   );
   return readUser(body, response.status);
+}
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  await request(`${endpoint}/password-reset/request`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: email.trim().toLowerCase() }),
+  });
+}
+
+export async function resetPassword(
+  token: string,
+  password: string,
+): Promise<void> {
+  await request(`${endpoint}/password-reset/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token, password }),
+  });
 }
 
 export async function getCurrentUser(): Promise<AuthenticatedUser | null> {

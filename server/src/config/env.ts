@@ -9,6 +9,8 @@ export const envSchema = z
     CLIENT_ORIGIN: z.string().url().default("http://localhost:5173"),
     GEMINI_API_KEY: z.string().min(1).optional(),
     GEMINI_MODEL: z.string().trim().min(1).default("gemini-3.5-flash-lite"),
+    RESEND_API_KEY: z.string().trim().min(1).optional(),
+    RESEND_FROM_EMAIL: z.string().trim().email().optional(),
     DATABASE_PATH: z
       .string()
       .trim()

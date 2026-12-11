@@ -9,6 +9,8 @@ import SavedAnalysisPage from "./pages/SavedAnalysisPage";
 import { authenticationExpiredEvent } from "./services/authEvents";
 import { navigateTo, usePathname } from "./services/navigation";
 import ClientPortalPage from "./pages/ClientPortalPage";
+import ForgotPasswordPage from "./pages/ForgotPasswordPage";
+import ResetPasswordPage from "./pages/ResetPasswordPage";
 
 const LatestAnalysisJsonPage = import.meta.env.DEV
   ? lazy(() => import("./pages/LatestAnalysisJsonPage"))
@@ -25,11 +27,24 @@ export default function App() {
 }
 
 function AppRoutes() {
-  const { status, user, errorMessage, retrySessionRestore, signup, login } =
-    useAuth();
+  const {
+    status,
+    user,
+    errorMessage,
+    retrySessionRestore,
+    signup,
+    login,
+    invalidateSessionAfterPasswordReset,
+  } = useAuth();
   const pathname = usePathname();
   const [sessionExpired, setSessionExpired] = useState(false);
-  const isAuthPath = pathname === "/login" || pathname === "/signup";
+  const isForgotPasswordPath = pathname === "/forgot-password";
+  const isResetPasswordPath = pathname === "/reset-password";
+  const isAuthPath =
+    pathname === "/login" ||
+    pathname === "/signup" ||
+    isForgotPasswordPath ||
+    isResetPasswordPath;
   const isPortalPath = /^\/portal\/[^/]+$/.test(pathname);
   const savedAnalysisMatch = pathname.match(/^\/analyses\/([^/]+)$/);
   const clientPortalMatch = pathname.match(/^\/portal\/([^/]+)$/);
@@ -55,10 +70,30 @@ function AppRoutes() {
   useEffect(() => {
     if (status === "unauthenticated" && !isAuthPath && !isPortalPath) {
       navigateTo("/login", true);
-    } else if (status === "authenticated" && isAuthPath) {
+    } else if (
+      status === "authenticated" &&
+      (pathname === "/login" || pathname === "/signup")
+    ) {
       navigateTo("/", true);
     }
-  }, [status, isAuthPath, isPortalPath]);
+  }, [status, isAuthPath, isPortalPath, pathname]);
+
+  if (isForgotPasswordPath) {
+    return (
+      <AppLayout>
+        <ForgotPasswordPage />
+      </AppLayout>
+    );
+  }
+  if (isResetPasswordPath) {
+    return (
+      <AppLayout>
+        <ResetPasswordPage
+          onPasswordReset={invalidateSessionAfterPasswordReset}
+        />
+      </AppLayout>
+    );
+  }
 
   if (clientPortalMatch) {
     return (

@@ -4,12 +4,15 @@ import {
   createCompromisedPasswordChecker,
   type CompromisedPasswordChecker,
 } from "./compromised-password.service.js";
+import type { PasswordResetEmailService } from "./password-reset-email.service.js";
 import { isCommonOrEasilyGuessedPassword } from "./password-policy.js";
 import { AuthRepository } from "../repositories/auth.repository.js";
 import type { AuthenticatedUser } from "../types/auth.types.js";
 import { ApiError } from "../utils/api-error.js";
 
 const sessionLifetimeMs = 7 * 24 * 60 * 60 * 1_000;
+const passwordResetTokenLifetimeMs = 20 * 60 * 1_000;
+const passwordResetEmailDelivery = "Password reset email delivery failed.";
 const argon2idOptions = {
   type: argon2.argon2id,
   memoryCost: 65_536,
@@ -25,6 +28,9 @@ export interface PasswordHasher {
 export interface AuthServiceOptions {
   passwordHasher?: PasswordHasher;
   compromisedPasswordChecker?: CompromisedPasswordChecker;
+  passwordResetEmailService?: PasswordResetEmailService;
+  clientOrigin?: string;
+  createPasswordResetToken?: () => string;
   createSessionToken?: () => string;
   now?: () => Date;
 }
@@ -39,13 +45,27 @@ const argon2idHasher: PasswordHasher = {
   verify: (passwordHash, password) => argon2.verify(passwordHash, password),
 };
 
+const disabledPasswordResetEmailService: PasswordResetEmailService = {
+  enabled: false,
+  async sendPasswordResetEmail() {
+    throw new Error("Password reset email delivery is not configured.");
+  },
+};
+
 function hashSessionToken(sessionToken: string): string {
   return createHash("sha256").update(sessionToken).digest("hex");
+}
+
+function hashPasswordResetToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
 }
 
 export class AuthService {
   private readonly passwordHasher: PasswordHasher;
   private readonly compromisedPasswordChecker: CompromisedPasswordChecker;
+  private readonly passwordResetEmailService: PasswordResetEmailService;
+  private readonly clientOrigin: string;
+  private readonly createPasswordResetToken: () => string;
   private readonly createSessionToken: () => string;
   private readonly now: () => Date;
 
@@ -57,6 +77,12 @@ export class AuthService {
     this.compromisedPasswordChecker =
       options.compromisedPasswordChecker ??
       createCompromisedPasswordChecker();
+    this.passwordResetEmailService =
+      options.passwordResetEmailService ?? disabledPasswordResetEmailService;
+    this.clientOrigin = options.clientOrigin ?? "http://localhost:5173";
+    this.createPasswordResetToken =
+      options.createPasswordResetToken ??
+      (() => randomBytes(32).toString("hex"));
     this.createSessionToken =
       options.createSessionToken ??
       (() => randomBytes(32).toString("hex"));
@@ -68,6 +94,103 @@ export class AuthService {
     password: string,
     previousSessionToken?: string,
   ): Promise<AuthSessionResult> {
+    await this.assertPasswordAllowed(password);
+
+    const passwordHash = await this.passwordHasher.hash(password);
+    const createdAt = this.now().toISOString();
+    const user = this.authRepository.createUser(
+      randomUUID(),
+      email,
+      passwordHash,
+      createdAt,
+    );
+
+    if (!user) {
+      throw new ApiError(
+        409,
+        "EMAIL_ALREADY_REGISTERED",
+        "An account with this email already exists. Try logging in.",
+      );
+    }
+
+    return this.createSession(user, previousSessionToken);
+  }
+
+  async requestPasswordReset(email: string): Promise<void> {
+    if (!this.passwordResetEmailService.enabled) {
+      return;
+    }
+
+    const user = this.authRepository.getUserByEmail(email);
+    if (!user) {
+      return;
+    }
+
+    const token = this.createPasswordResetToken();
+    if (!/^[a-f0-9]{64}$/.test(token)) {
+      throw new Error("Password reset token generator returned an invalid token.");
+    }
+    const tokenHash = hashPasswordResetToken(token);
+    const createdAt = this.now();
+    const expiresAt = new Date(
+      createdAt.getTime() + passwordResetTokenLifetimeMs,
+    ).toISOString();
+    this.authRepository.createPasswordResetToken(
+      user.id,
+      tokenHash,
+      createdAt.toISOString(),
+      expiresAt,
+    );
+
+    const resetUrl = new URL("/reset-password", this.clientOrigin);
+    resetUrl.hash = token;
+    void this.deliverPasswordResetEmail(
+      user.email,
+      resetUrl.toString(),
+      tokenHash,
+    );
+  }
+
+  private async deliverPasswordResetEmail(
+    email: string,
+    resetUrl: string,
+    tokenHash: string,
+  ): Promise<void> {
+    try {
+      await this.passwordResetEmailService.sendPasswordResetEmail(
+        email,
+        resetUrl,
+      );
+    } catch {
+      console.error(passwordResetEmailDelivery);
+      try {
+        this.authRepository.deleteUnusedPasswordResetToken(tokenHash);
+      } catch {
+        console.error("Could not invalidate an undelivered password reset token.");
+      }
+    }
+  }
+
+  async resetPassword(token: string, password: string): Promise<void> {
+    const tokenHash = hashPasswordResetToken(token);
+    const now = this.now().toISOString();
+    if (!this.authRepository.hasUsablePasswordResetToken(tokenHash, now)) {
+      throw this.invalidPasswordResetTokenError();
+    }
+
+    await this.assertPasswordAllowed(password);
+    const passwordHash = await this.passwordHasher.hash(password);
+    const updated = this.authRepository.resetPasswordAndRevokeSessions(
+      tokenHash,
+      passwordHash,
+      this.now().toISOString(),
+    );
+    if (!updated) {
+      throw this.invalidPasswordResetTokenError();
+    }
+  }
+
+  private async assertPasswordAllowed(password: string): Promise<void> {
     if (isCommonOrEasilyGuessedPassword(password)) {
       throw new ApiError(
         400,
@@ -94,25 +217,6 @@ export class AuthService {
         "This password appears in known data breaches. Please choose a different password.",
       );
     }
-
-    const passwordHash = await this.passwordHasher.hash(password);
-    const createdAt = this.now().toISOString();
-    const user = this.authRepository.createUser(
-      randomUUID(),
-      email,
-      passwordHash,
-      createdAt,
-    );
-
-    if (!user) {
-      throw new ApiError(
-        409,
-        "EMAIL_ALREADY_REGISTERED",
-        "An account with this email already exists. Try logging in.",
-      );
-    }
-
-    return this.createSession(user, previousSessionToken);
   }
 
   async login(
@@ -205,6 +309,14 @@ export class AuthService {
       401,
       "INVALID_CREDENTIALS",
       "Email or password is incorrect.",
+    );
+  }
+
+  private invalidPasswordResetTokenError(): ApiError {
+    return new ApiError(
+      400,
+      "INVALID_PASSWORD_RESET_TOKEN",
+      "This password reset link is invalid or expired. Request a new link.",
     );
   }
 }

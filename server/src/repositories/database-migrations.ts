@@ -271,6 +271,48 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 7,
+    name: "add-password-reset-tokens",
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS password_reset_tokens (
+          token_hash TEXT PRIMARY KEY NOT NULL
+            CHECK (
+              length(token_hash) = 64 AND
+              token_hash NOT GLOB '*[^0-9a-f]*'
+            ),
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          expires_at TEXT NOT NULL CHECK (julianday(expires_at) IS NOT NULL),
+          created_at TEXT NOT NULL CHECK (julianday(created_at) IS NOT NULL),
+          used_at TEXT CHECK (used_at IS NULL OR julianday(used_at) IS NOT NULL)
+        );
+        CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx
+          ON password_reset_tokens (user_id, expires_at);
+        CREATE INDEX IF NOT EXISTS password_reset_tokens_expiry_idx
+          ON password_reset_tokens (expires_at);
+      `);
+    },
+  },
+  {
+    version: 8,
+    name: "add-password-reset-rate-limits",
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS password_reset_rate_limits (
+          key_hash TEXT PRIMARY KEY NOT NULL
+            CHECK (
+              length(key_hash) = 64 AND
+              key_hash NOT GLOB '*[^0-9a-f]*'
+            ),
+          request_count INTEGER NOT NULL CHECK (request_count > 0),
+          reset_at TEXT NOT NULL CHECK (julianday(reset_at) IS NOT NULL)
+        );
+        CREATE INDEX IF NOT EXISTS password_reset_rate_limits_reset_idx
+          ON password_reset_rate_limits (reset_at);
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync): void {

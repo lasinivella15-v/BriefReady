@@ -214,6 +214,60 @@ describe("frontend authentication flow", () => {
     expect(screen.getByText(user.email)).toBeTruthy();
   });
 
+  it("opens the generic forgot-password page from the login link", async () => {
+    setPath("/login");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/v1/auth/me") {
+        return jsonResponse({ error: { code: "UNAUTHENTICATED" } }, 401);
+      }
+      throw new Error(`Unexpected request: ${String(input)}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Sign in to BriefReady" });
+    fireEvent.click(screen.getByRole("link", { name: "Forgot password?" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Forgot your password?" }),
+    ).toBeTruthy();
+    expect(window.location.pathname).toBe("/forgot-password");
+  });
+
+  it("allows an authenticated user to reset their password and then sign in again", async () => {
+    const token = "d".repeat(64);
+    setPath(`/reset-password#${token}`);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/v1/auth/me") {
+        return jsonResponse({ user });
+      }
+      if (path === "/api/v1/auth/password-reset/confirm") {
+        return jsonResponse({ message: "Password reset." });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Set a new password" });
+    expect(window.location.hash).toBe("");
+    fireEvent.change(screen.getByLabelText("New password"), {
+      target: { value: "a fresh password-manager phrase" },
+    });
+    fireEvent.change(screen.getByLabelText("Confirm new password"), {
+      target: { value: "a fresh password-manager phrase" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Reset password" }));
+
+    expect(await screen.findByText(/Your password was reset/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: "Sign in" }));
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to BriefReady" }),
+    ).toBeTruthy();
+    expect(window.location.pathname).toBe("/login");
+  });
+
   it("shows login failures safely and signs in after valid credentials", async () => {
     setPath("/login");
     let loginAttempts = 0;

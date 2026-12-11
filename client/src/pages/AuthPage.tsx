@@ -8,7 +8,11 @@ import {
   Mail,
 } from "lucide-react";
 import { AuthRequestError } from "../services/authService";
-import { estimatePasswordStrength } from "../utils/passwordStrength";
+import PasswordStrengthIndicator from "../components/PasswordStrengthIndicator";
+import {
+  navigateTo,
+  shouldHandleClientNavigation,
+} from "../services/navigation";
 
 export type AuthMode = "login" | "signup";
 
@@ -69,19 +73,6 @@ export default function AuthPage({
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSignup = mode === "signup";
-  const passwordStrength = estimatePasswordStrength(password);
-  const strengthColors = [
-    "bg-slate-200",
-    "bg-rose-500",
-    "bg-amber-500",
-    "bg-emerald-500",
-  ];
-  const strengthTextColors = [
-    "text-slate-500",
-    "text-rose-700",
-    "text-amber-700",
-    "text-emerald-700",
-  ];
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -260,43 +251,10 @@ export default function AuthPage({
               </div>
               {isSignup && (
                 <>
-                  <div className="mt-2 flex items-center gap-3">
-                    <div
-                      role="meter"
-                      aria-label="Password strength estimate"
-                      aria-valuemin={0}
-                      aria-valuemax={3}
-                      aria-valuenow={passwordStrength.score}
-                      aria-valuetext={passwordStrength.label}
-                      className="flex min-w-0 flex-1 gap-1"
-                    >
-                      {[1, 2, 3].map((level) => (
-                        <span
-                          key={level}
-                          aria-hidden="true"
-                          className={`h-1.5 flex-1 rounded-full ${
-                            level <= passwordStrength.score
-                              ? strengthColors[passwordStrength.score]
-                              : strengthColors[0]
-                          }`}
-                        />
-                      ))}
-                    </div>
-                    <span
-                      aria-hidden="true"
-                      className={`text-xs font-semibold ${strengthTextColors[passwordStrength.score]}`}
-                    >
-                      {passwordStrength.label}
-                    </span>
-                    <span
-                      id="auth-password-strength"
-                      role="status"
-                      aria-live="polite"
-                      className="sr-only"
-                    >
-                      Password strength: {passwordStrength.label}
-                    </span>
-                  </div>
+                  <PasswordStrengthIndicator
+                    password={password}
+                    id="auth-password-strength"
+                  />
                   <p
                     id="auth-password-help"
                     className="mt-1.5 text-xs leading-5 text-slate-500"
@@ -398,6 +356,20 @@ export default function AuthPage({
                 </>
               )}
             </button>
+            {!isSignup && (
+              <a
+                href="/forgot-password"
+                onClick={(event) => {
+                  if (shouldHandleClientNavigation(event)) {
+                    event.preventDefault();
+                    navigateTo("/forgot-password");
+                  }
+                }}
+                className="br-link block text-right text-sm font-semibold"
+              >
+                Forgot password?
+              </a>
+            )}
           </form>
 
           <p className="mt-6 text-center text-sm text-slate-600">

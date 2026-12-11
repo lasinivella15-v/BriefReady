@@ -131,15 +131,21 @@ test("migrates a legacy analysis database without changing or claiming its rows"
         "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('analysis_client_invitations', 'analysis_clarification_responses', 'analysis_clarification_response_events')",
       )
       .get().count;
+    const resetTokenTableCount = database
+      .prepare(
+        "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'password_reset_tokens'",
+      )
+      .get().count;
     database.close();
 
     assert.ok(columns.includes("user_id"));
     assert.equal(row.user_id, null);
-    assert.deepEqual(migrations, [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(migrations, [1, 2, 3, 4, 5, 6, 7, 8]);
     assert.equal(checklistCount, 0);
     assert.equal(reviewCount, 1);
     assert.equal(reviewEventCount, 0);
     assert.equal(collaborationTableCount, 3);
+    assert.equal(resetTokenTableCount, 1);
     assert.equal(repository.getLatestForUser("new-user"), null);
   } finally {
     repository?.close();
@@ -267,10 +273,96 @@ test("fresh schema enforces foreign keys, unique emails, and nullable legacy own
     assert.equal(
       database.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get()
         .count,
-      6,
+      8,
     );
   } finally {
     database.close();
+  }
+});
+
+test("migration 8 adds persistent reset rate limits without changing version 7 user data", () => {
+  const directory = mkdtempSync(join(tmpdir(), "briefready-reset-rate-migration-"));
+  const databasePath = join(directory, "briefready.sqlite");
+  let repository;
+
+  try {
+    const versionSevenDatabase = new DatabaseSync(databasePath);
+    migrateDatabase(versionSevenDatabase);
+    insertUser(
+      versionSevenDatabase,
+      "reset-user",
+      "reset@example.test",
+      "$argon2id$v=19$m=65536,t=3,p=1$salt$hash",
+    );
+    versionSevenDatabase
+      .prepare(
+        "INSERT INTO sessions (session_token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        "a".repeat(64),
+        "reset-user",
+        "2099-01-01T00:00:00.000Z",
+        "2026-01-01T00:00:00.000Z",
+      );
+    versionSevenDatabase
+      .prepare(
+        "INSERT INTO analyses (id, input_text, extraction_json, created_at, user_id) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        "preserved-analysis",
+        "Existing client request",
+        '{"candidates":[]}',
+        "2026-01-01T00:00:00.000Z",
+        "reset-user",
+      );
+    versionSevenDatabase
+      .prepare(
+        "INSERT INTO password_reset_tokens (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        "b".repeat(64),
+        "reset-user",
+        "2099-01-01T00:20:00.000Z",
+        "2099-01-01T00:00:00.000Z",
+      );
+    versionSevenDatabase.exec(`
+      DROP TABLE password_reset_rate_limits;
+      DELETE FROM schema_migrations WHERE version = 8;
+    `);
+    versionSevenDatabase.close();
+
+    repository = new AuthRepository(databasePath);
+    const upgradedDatabase = new DatabaseSync(databasePath, {
+      readOnly: true,
+    });
+    const versions = upgradedDatabase
+      .prepare("SELECT version FROM schema_migrations ORDER BY version")
+      .all()
+      .map((row) => row.version);
+    const preservedRows = {
+      users: upgradedDatabase.prepare("SELECT * FROM users").all(),
+      sessions: upgradedDatabase.prepare("SELECT * FROM sessions").all(),
+      analyses: upgradedDatabase.prepare("SELECT * FROM analyses").all(),
+      resetTokens: upgradedDatabase
+        .prepare("SELECT * FROM password_reset_tokens")
+        .all(),
+    };
+    const rateLimitTableCount = upgradedDatabase
+      .prepare(
+        "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'password_reset_rate_limits'",
+      )
+      .get().count;
+    upgradedDatabase.close();
+
+    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.equal(preservedRows.users.length, 1);
+    assert.equal(preservedRows.sessions.length, 1);
+    assert.equal(preservedRows.analyses[0].id, "preserved-analysis");
+    assert.equal(preservedRows.resetTokens[0].token_hash, "b".repeat(64));
+    assert.equal(rateLimitTableCount, 1);
+  } finally {
+    repository?.close();
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 

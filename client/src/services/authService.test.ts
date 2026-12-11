@@ -5,6 +5,8 @@ import {
   getCurrentUser,
   login,
   logout,
+  requestPasswordReset,
+  resetPassword,
   signup,
   type AuthenticatedUser,
 } from "./authService";
@@ -107,6 +109,48 @@ describe("authService", () => {
     await expect(
       signup({ email: user.email, password: "a secure password" }),
     ).rejects.toMatchObject({ code, status, message });
+  });
+
+  it("requests password reset without receiving or returning a reset token", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ message: "generic" }, 202));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      requestPasswordReset(" Person@Example.Test "),
+    ).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/auth/password-reset/request",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        body: JSON.stringify({ email: "person@example.test" }),
+      }),
+    );
+  });
+
+  it("submits a reset token only in the confirmation request body", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe("/api/v1/auth/password-reset/confirm");
+      return jsonResponse({ message: "reset" });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const token = "a".repeat(64);
+
+    await expect(
+      resetPassword(token, "a fresh password-manager phrase"),
+    ).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/auth/password-reset/confirm",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        body: JSON.stringify({
+          token,
+          password: "a fresh password-manager phrase",
+        }),
+      }),
+    );
+    expect(String(fetchMock.mock.calls[0][0]).includes(token)).toBe(false);
   });
 
   it("clears the session by posting logout with credentials enabled", async () => {
