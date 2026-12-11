@@ -462,6 +462,35 @@ describe("frontend authentication flow", () => {
     });
   });
 
+  it("collapses and expands the desktop sidebar with an accessible toggle", async () => {
+    vi.stubGlobal("fetch", authenticatedFetch());
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Welcome back" });
+    const collapseButton = screen.getByRole("button", {
+      name: "Collapse sidebar",
+    });
+    expect(collapseButton.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(collapseButton);
+    const expandButton = screen.getByRole("button", {
+      name: "Expand sidebar",
+    });
+    expect(expandButton.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      document
+        .querySelector(".br-app-shell")
+        ?.classList.contains("br-app-shell-sidebar-collapsed"),
+    ).toBe(true);
+
+    fireEvent.click(expandButton);
+    expect(
+      document
+        .querySelector(".br-app-shell")
+        ?.classList.contains("br-app-shell-sidebar-collapsed"),
+    ).toBe(false);
+  });
+
   it("opens a selected history item with the authenticated detail API", async () => {
     setPath("/history");
     const analysisId = "00000000-0000-4000-8000-000000000001";

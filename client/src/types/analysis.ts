@@ -72,6 +72,12 @@ export interface PersistedAnalysisResponse extends AnalysisExtractionResponse {
 }
 
 export type AnalysisHistoryStatus = "needs_review" | "reviewed";
+export type AnalysisHistorySort =
+  | "newest"
+  | "oldest"
+  | "title_asc"
+  | "title_desc"
+  | "status";
 
 export interface AnalysisHistorySummary {
   id: string;

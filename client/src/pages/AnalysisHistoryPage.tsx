@@ -18,6 +18,7 @@ import {
 } from "../services/analysisService";
 import type {
   AnalysisHistoryStatus,
+  AnalysisHistorySort,
   AnalysisHistorySummary,
 } from "../types/analysis";
 import {
@@ -62,6 +63,7 @@ export default function AnalysisHistoryPage() {
   const [statusFilter, setStatusFilter] = useState<"all" | AnalysisHistoryStatus>(
     "all",
   );
+  const [sortOrder, setSortOrder] = useState<AnalysisHistorySort>("newest");
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
   const [retryCount, setRetryCount] = useState(0);
@@ -82,6 +84,7 @@ export default function AnalysisHistoryPage() {
     void getAnalysisHistory(pageSize, offset, {
       search: debouncedSearch,
       status: statusFilter,
+      sort: sortOrder,
     })
       .then((page) => {
         if (!active) {
@@ -110,7 +113,7 @@ export default function AnalysisHistoryPage() {
     return () => {
       active = false;
     };
-  }, [offset, retryCount, debouncedSearch, statusFilter]);
+  }, [offset, retryCount, debouncedSearch, statusFilter, sortOrder]);
 
   const currentPage = Math.floor(offset / pageSize) + 1;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -205,9 +208,31 @@ export default function AnalysisHistoryPage() {
                 <option value="reviewed">Reviewed</option>
               </select>
             </label>
+            <label className="br-history-filter">
+              <span className="br-history-filter-label">Sort by</span>
+              <select
+                aria-label="Sort history"
+                value={sortOrder}
+                onChange={(event) => {
+                  setSortOrder(event.currentTarget.value as AnalysisHistorySort);
+                  setOffset(0);
+                  setIsLoading(true);
+                  setErrorMessage("");
+                }}
+                disabled={isLoading}
+                className="br-input br-select br-history-filter-select"
+              >
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="title_asc">Project title A–Z</option>
+                <option value="title_desc">Project title Z–A</option>
+                <option value="status">Status</option>
+              </select>
+            </label>
           </div>
           <p className="br-history-filter-note">
-            Search and status filters apply across all saved analyses.
+            Search, status filters, and sorting apply across all saved analyses.
+            Status sorting places analyses needing review first.
           </p>
 
           {isLoading && (

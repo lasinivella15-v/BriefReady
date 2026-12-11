@@ -545,7 +545,7 @@ describe("getAnalysisHistory", () => {
     );
   });
 
-  it("sends optional history search and status filters", async () => {
+  it("sends optional history search, status, and sort filters", async () => {
     const fetchMock = vi.fn(async () => jsonResponse(historyPage, 200));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -553,10 +553,11 @@ describe("getAnalysisHistory", () => {
       getAnalysisHistory(10, 0, {
         search: "bakery & cafe",
         status: "needs_review",
+        sort: "title_asc",
       }),
     ).resolves.toEqual(historyPage);
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/analyses?limit=10&offset=0&search=bakery+%26+cafe&status=needs_review",
+      "/api/v1/analyses?limit=10&offset=0&search=bakery+%26+cafe&status=needs_review&sort=title_asc",
       { credentials: "include" },
     );
   });

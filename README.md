@@ -167,7 +167,7 @@ records, review decisions, and checklist updates are scoped to their owner.
 | `GET` | `/api/v1/auth/me` | Get the signed-in account |
 | `POST` | `/api/v1/analyses` | Analyze and save a request |
 | `GET` | `/api/v1/analyses/latest` | Get the signed-in user's latest saved analysis |
-| `GET` | `/api/v1/analyses` | List the signed-in user's history (`limit` and `offset` supported) |
+| `GET` | `/api/v1/analyses` | List the signed-in user's history (`limit`, `offset`, filters, and `sort` supported) |
 | `GET` | `/api/v1/analyses/:analysisId` | Get one owned analysis |
 | `PUT` | `/api/v1/analyses/:analysisId/review` | Save candidate review decisions and edits |
 | `GET` | `/api/v1/analyses/:analysisId/review/history` | Read append-only candidate decision events |
@@ -184,8 +184,10 @@ records, review decisions, and checklist updates are scoped to their owner.
 | `PATCH` | `/api/v1/notifications/:notificationId/read` | Mark one owned notification as read |
 | `POST` | `/api/v1/notifications/read-all` | Mark all of the signed-in user's notifications as read |
 
-History accepts `limit` and `offset` for pagination and optional `search` and
-`status` (`all`, `needs_review`, or `reviewed`) filters. The analysis request body contains an `inputText` string. The API preserves it
+History accepts `limit` and `offset` for pagination, optional `search` and
+`status` (`all`, `needs_review`, or `reviewed`) filters, and `sort` (`newest`,
+`oldest`, `title_asc`, `title_desc`, or `status`). Sorting is applied before
+pagination; status sorting places analyses needing review first. The analysis request body contains an `inputText` string. The API preserves it
 as the original client request and returns it with the extraction and saved
 analysis. Existing candidate identifiers and review state remain part of the
 saved analysis contract. Older candidate-only records remain readable without

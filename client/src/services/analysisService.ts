@@ -2,6 +2,7 @@ import type {
   AnalysisExtractionResponse,
   AnalysisHistoryPage,
   AnalysisHistorySummary,
+  AnalysisHistorySort,
   CheckedRequirementCandidate,
   ExtractionCategory,
   PersistedAnalysisResponse,
@@ -875,6 +876,7 @@ export async function getAnalysisHistory(
   filters?: {
     search?: string;
     status?: "all" | "needs_review" | "reviewed";
+    sort?: AnalysisHistorySort;
   },
 ): Promise<AnalysisHistoryPage> {
   const query = new URLSearchParams({
@@ -886,6 +888,9 @@ export async function getAnalysisHistory(
   }
   if (filters?.status && filters.status !== "all") {
     query.set("status", filters.status);
+  }
+  if (filters?.sort && filters.sort !== "newest") {
+    query.set("sort", filters.sort);
   }
   const { body, status } = await requestJson(`${endpoint}?${query}`);
   if (!isAnalysisHistoryPage(body)) {

@@ -255,6 +255,12 @@ export class AnalysisRepository {
     offset: number,
     search = "",
     status: "all" | "needs_review" | "reviewed" = "all",
+    sort:
+      | "newest"
+      | "oldest"
+      | "title_asc"
+      | "title_desc"
+      | "status" = "newest",
   ): AnalysisHistoryPage {
     const filters = ["analyses.user_id = ?"];
     const filterValues: (string | number)[] = [userId];
@@ -280,6 +286,19 @@ export class AnalysisRepository {
       );
     }
     const whereClause = filters.join(" AND ");
+    const orderBy: Record<typeof sort, string> = {
+      newest: "analyses.created_at DESC, analyses.rowid DESC",
+      oldest: "analyses.created_at ASC, analyses.rowid ASC",
+      title_asc:
+        "description COLLATE NOCASE ASC, analyses.created_at DESC, analyses.rowid DESC",
+      title_desc:
+        "description COLLATE NOCASE DESC, analyses.created_at DESC, analyses.rowid DESC",
+      status: `CASE WHEN EXISTS (
+        SELECT 1 FROM analysis_review_items AS status_pending
+        WHERE status_pending.analysis_id = analyses.id
+          AND status_pending.status = 'pending'
+      ) THEN 0 ELSE 1 END ASC, analyses.created_at DESC, analyses.rowid DESC`,
+    };
     const rows = this.database
       .prepare(
         `SELECT
@@ -297,7 +316,7 @@ export class AnalysisRepository {
            ) AS pending_count
          FROM analyses
          WHERE ${whereClause}
-         ORDER BY analyses.created_at DESC, analyses.rowid DESC
+         ORDER BY ${orderBy[sort]}
          LIMIT ? OFFSET ?`,
       )
       .all(...filterValues, limit, offset);

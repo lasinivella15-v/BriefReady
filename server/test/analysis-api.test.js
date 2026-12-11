@@ -947,6 +947,64 @@ test("analysis history is isolated, newest-first, stable, and paginated", async 
   assert.equal(secondPage.pagination.total, 3);
   assert.equal(secondPage.pagination.hasMore, false);
 
+  const oldestFirstResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?sort=oldest&limit=2&offset=0`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const oldestFirstPage = await oldestFirstResponse.json();
+  assert.equal(oldestFirstResponse.status, 200);
+  assert.deepEqual(
+    oldestFirstPage.analyses.map((analysis) => analysis.id),
+    [first.id, second.id],
+  );
+
+  const titleAscendingResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?sort=title_asc&limit=2&offset=0`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const titleAscendingPage = await titleAscendingResponse.json();
+  assert.equal(titleAscendingResponse.status, 200);
+  assert.deepEqual(
+    titleAscendingPage.analyses.map((analysis) => analysis.id),
+    [first.id, second.id],
+  );
+
+  const titleDescendingResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?sort=title_desc&limit=2&offset=0`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const titleDescendingPage = await titleDescendingResponse.json();
+  assert.equal(titleDescendingResponse.status, 200);
+  assert.deepEqual(
+    titleDescendingPage.analyses.map((analysis) => analysis.id),
+    [third.id, second.id],
+  );
+
+  const titleDescendingSecondResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?sort=title_desc&limit=2&offset=2`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const titleDescendingSecondPage = await titleDescendingSecondResponse.json();
+  assert.deepEqual(
+    titleDescendingSecondPage.analyses.map((analysis) => analysis.id),
+    [first.id],
+  );
+
+  const statusSortedResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?sort=status&limit=3&offset=0`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const statusSortedPage = await statusSortedResponse.json();
+  assert.equal(statusSortedResponse.status, 200);
+  assert.deepEqual(
+    statusSortedPage.analyses.map((analysis) => analysis.status),
+    ["needs_review", "needs_review", "reviewed"],
+  );
+  assert.deepEqual(
+    statusSortedPage.analyses.map((analysis) => analysis.id),
+    [second.id, first.id, third.id],
+  );
+
   const searchResponse = await fetch(
     `${server.baseUrl}/api/v1/analyses?search=concise`,
     { headers: { cookie: owner.cookie } },
@@ -1012,6 +1070,7 @@ test("analysis history rejects unsafe pagination values", async (context) => {
     "?offset=1000001",
     "?limit=1.5",
     "?status=unknown",
+    "?sort=unsupported",
     `?search=${"x".repeat(201)}`,
   ]) {
     const response = await fetch(

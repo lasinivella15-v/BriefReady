@@ -9,6 +9,8 @@ import {
   LoaderCircle,
   Menu,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Sun,
   X,
 } from "lucide-react";
@@ -24,7 +26,15 @@ import {
   usePathname,
 } from "../services/navigation";
 
-export default function Navbar() {
+type NavbarProps = {
+  isSidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
+};
+
+export default function Navbar({
+  isSidebarCollapsed,
+  onToggleSidebar,
+}: NavbarProps) {
   const { status, user, logout } = useAuth();
   const { theme, setTheme } = useTheme();
   const pathname = usePathname();
@@ -91,9 +101,10 @@ export default function Navbar() {
       }}
       className="br-focusable br-shell-brand"
       aria-label="BriefReady dashboard"
+      title="BriefReady"
     >
       <BriefReadyMark />
-      <span className="min-w-0">
+      <span className="min-w-0 br-sidebar-collapsible-text">
         <span className="br-shell-brand-name">BriefReady</span>
         <span className="br-shell-brand-caption">
           Requirements workspace
@@ -151,7 +162,26 @@ export default function Navbar() {
             ) : (
               <LogOut size={16} aria-hidden="true" />
             )}
-            <span>Log out</span>
+            <span className="br-sidebar-collapsible-text">
+              Log out
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label={
+              isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"
+            }
+            aria-pressed={isSidebarCollapsed}
+            aria-controls="primary-navigation"
+            title={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={onToggleSidebar}
+            className="br-btn br-btn-secondary br-auth-nav-collapse"
+          >
+            {isSidebarCollapsed ? (
+              <PanelLeftOpen size={17} aria-hidden="true" />
+            ) : (
+              <PanelLeftClose size={17} aria-hidden="true" />
+            )}
           </button>
           <button
             ref={menuButtonRef}
@@ -190,7 +220,9 @@ export default function Navbar() {
           className="br-nav-link"
         >
           <Home size={17} aria-hidden="true" />
-          Dashboard
+          <span className="br-nav-link-label br-sidebar-collapsible-text">
+            Dashboard
+          </span>
         </a>
         <a
           href="/history"
@@ -205,7 +237,9 @@ export default function Navbar() {
           className="br-nav-link"
         >
           <History size={17} aria-hidden="true" />
-          Analysis history
+          <span className="br-nav-link-label br-sidebar-collapsible-text">
+            Analysis history
+          </span>
         </a>
         <a
           href="/#request-input"
@@ -219,7 +253,9 @@ export default function Navbar() {
           className="br-nav-link br-nav-link-cta"
         >
           <FilePlus2 size={17} aria-hidden="true" />
-          New analysis
+          <span className="br-nav-link-label br-sidebar-collapsible-text">
+            New analysis
+          </span>
           <ArrowUpRight className="br-nav-link-arrow" size={15} aria-hidden="true" />
         </a>
         {import.meta.env.DEV && (
@@ -238,7 +274,9 @@ export default function Navbar() {
             className="br-nav-link"
           >
             <Braces size={17} aria-hidden="true" />
-            Latest analysis JSON
+            <span className="br-nav-link-label br-sidebar-collapsible-text">
+              Latest analysis JSON
+            </span>
           </a>
         )}
       </nav>
@@ -253,7 +291,7 @@ export default function Navbar() {
             className="br-theme-option"
           >
             <Moon size={15} aria-hidden="true" />
-            <span>Dark</span>
+            <span className="br-sidebar-collapsible-text">Dark</span>
           </button>
           <button
             type="button"
@@ -263,7 +301,7 @@ export default function Navbar() {
             className="br-theme-option"
           >
             <Sun size={15} aria-hidden="true" />
-            <span>Light</span>
+            <span className="br-sidebar-collapsible-text">Light</span>
           </button>
         </div>
 
@@ -271,7 +309,10 @@ export default function Navbar() {
           <span className="br-account-avatar" aria-hidden="true">
             {user?.email.slice(0, 1).toUpperCase()}
           </span>
-          <span className="br-account-details" title={user?.email ?? ""}>
+          <span
+            className="br-account-details br-sidebar-collapsible-text"
+            title={user?.email ?? ""}
+          >
             <span className="br-account-caption">Signed in as</span>
             <span className="br-account-email">{user?.email}</span>
           </span>

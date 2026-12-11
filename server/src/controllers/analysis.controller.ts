@@ -117,13 +117,14 @@ export function createAnalysisHistoryController(
       offset: request.query.offset,
       search: request.query.search,
       status: request.query.status,
+      sort: request.query.sort,
     });
     if (!parsedQuery.success) {
       next(
         new ApiError(
           400,
           "INVALID_HISTORY_PAGINATION",
-          "History pagination must use a limit from 1 to 100 and an offset from 0 to 1000000.",
+          "History query values must use supported pagination, search, status, and sort options.",
           parsedQuery.error.issues.map((issue) => ({
             path: issue.path.join("."),
             message: issue.message,
@@ -143,6 +144,7 @@ export function createAnalysisHistoryController(
             parsedQuery.data.offset,
             parsedQuery.data.search,
             parsedQuery.data.status,
+            parsedQuery.data.sort,
           ),
         );
     } catch (error) {

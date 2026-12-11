@@ -100,6 +100,7 @@ describe("AnalysisHistoryPage", () => {
     expect(mockedGetAnalysisHistory).toHaveBeenCalledWith(10, 0, {
       search: "",
       status: "all",
+      sort: "newest",
     });
   });
 
@@ -143,6 +144,7 @@ describe("AnalysisHistoryPage", () => {
       expect(mockedGetAnalysisHistory).toHaveBeenLastCalledWith(10, 0, {
         search: "bakery",
         status: "all",
+        sort: "newest",
       });
     });
     expect(await screen.findByText("Bakery website with online ordering.")).toBeTruthy();
@@ -156,6 +158,7 @@ describe("AnalysisHistoryPage", () => {
       expect(mockedGetAnalysisHistory).toHaveBeenLastCalledWith(10, 0, {
         search: "bakery",
         status: "needs_review",
+        sort: "newest",
       });
     });
     expect(await screen.findByText("Bakery website with online ordering.")).toBeTruthy();
@@ -229,6 +232,7 @@ describe("AnalysisHistoryPage", () => {
     expect(mockedGetAnalysisHistory).toHaveBeenLastCalledWith(10, 10, {
       search: "",
       status: "all",
+      sort: "newest",
     });
     expect(screen.getByText(/Page\s+2\s+of\s+2/)).toBeTruthy();
     expect(screen.getByText(/Showing 11–11 of 11/)).toBeTruthy();
@@ -238,6 +242,50 @@ describe("AnalysisHistoryPage", () => {
     expect(mockedGetAnalysisHistory).toHaveBeenLastCalledWith(10, 0, {
       search: "",
       status: "all",
+      sort: "newest",
+    });
+  });
+
+  it("applies the selected sort across page requests and resets pagination", async () => {
+    mockedGetAnalysisHistory.mockImplementation(async (_limit, offset) =>
+      createHistoryPage(
+        offset === 10 ? [sampleAnalyses[2]] : sampleAnalyses.slice(0, 2),
+        {
+          offset,
+          total: 11,
+          hasMore: offset === 0,
+        },
+      ),
+    );
+    render(<AnalysisHistoryPageView />);
+
+    await screen.findByText("Bakery website with online ordering.");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("Bakery loyalty programme.");
+    expect(mockedGetAnalysisHistory).toHaveBeenLastCalledWith(10, 10, {
+      search: "",
+      status: "all",
+      sort: "newest",
+    });
+
+    fireEvent.change(screen.getByLabelText("Sort history"), {
+      target: { value: "title_desc" },
+    });
+    await waitFor(() => {
+      expect(mockedGetAnalysisHistory).toHaveBeenLastCalledWith(10, 0, {
+        search: "",
+        status: "all",
+        sort: "title_desc",
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => {
+      expect(mockedGetAnalysisHistory).toHaveBeenLastCalledWith(10, 10, {
+        search: "",
+        status: "all",
+        sort: "title_desc",
+      });
     });
   });
 });
