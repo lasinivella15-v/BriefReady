@@ -5,6 +5,7 @@ coverage/
 .env
 .env.*
 !.env.example
+.vercel/
 npm-debug.log*
 # Local SQLite database files
 server/data/*.sqlite

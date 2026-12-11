@@ -234,99 +234,128 @@ production bundle in `client/dist`. Start a built backend with `npm start` from
 
 ## Deployment considerations
 
-- **Recommended topology:** serve the static frontend and API on one HTTPS
-  origin, for example `https://briefready.example`. Host the frontend as static
-  files and route `/api/*` through the hosting platform's reverse proxy to one
-  long-running Node backend. The client uses relative `/api` URLs; the Vite
-  proxy in `client/vite.config.ts` is development-only. Do not strip the `/api`
-  prefix when proxying.
-- A reverse proxy should route API requests before the SPA fallback. For
-  example, an Nginx deployment can use:
+This project is configured for a Vercel-hosted Vite frontend and a Render
+Express service. The browser continues to call relative `/api` URLs.
+[`client/vercel.json`](./client/vercel.json) rewrites those requests to Render
+and rewrites the app's client-side routes to `index.html`. Replace the entire
+`REPLACE_WITH_RENDER_SERVICE_HOST.onrender.com` hostname there with the exact
+hostname Render assigns, for example `briefready-api.onrender.com` (without
+`https://`). The rewrite keeps browser requests same-origin, so the existing
+host-only, `Secure`, `HttpOnly`, `SameSite=Lax` session cookie can remain
+unchanged.
 
-  ```nginx
-  location /api/ {
-      proxy_pass http://127.0.0.1:3000;
-  }
-  location / {
-      try_files $uri $uri/ /index.html;
-  }
-  ```
+### Vercel project settings
 
-  Keep the backend bound to a private interface/network and expose it through
-  the TLS proxy only.
-- **Frontend build:** use Node.js 22.13+ and run `npm ci` then `npm run build`
-  from `client/`. Publish `client/dist`. Configure the static host to serve
-  `index.html` for SPA routes such as `/analyses/:id` and `/portal/:token`, while
-  keeping static asset 404s as 404s. This fallback is necessary for refreshes
-  and invitation links.
-- **Backend build and run:** from `server/`, run `npm ci`, `npm run build`, and
-  `npm start`. The process listens on the host-provided `PORT` (default 3000).
-  Configure the proxy to send `/api/*` to that process and use `GET /api/health`
-  as its readiness/health check.
-- **Backend environment:** set these in the backend host's secret/config
-  manager. `NODE_ENV` must be `production`; `CLIENT_ORIGIN` must be the exact
-  public HTTPS origin with no path; set `GEMINI_API_KEY` as a backend-only
-  secret; optionally set `GEMINI_MODEL`; set `DATABASE_PATH` to an absolute
-  path on the persistent volume; and set `PORT` only if the host does not inject
-  one. Production startup rejects a missing Gemini key, non-HTTPS/non-origin
-  client URL, or relative database path. Example values (replace the domain
-  and volume mount; never commit them as a production `.env`):
+Create a Vercel project from this repository and set:
 
-  ```text
-  NODE_ENV=production
-  PORT=3000
-  CLIENT_ORIGIN=https://briefready.example
-  GEMINI_API_KEY=<backend-secret>
-  GEMINI_MODEL=gemini-3.5-flash-lite
-  DATABASE_PATH=/var/lib/briefready/briefready.sqlite
-  ```
+| Setting | Value |
+| --- | --- |
+| Root Directory | `client` |
+| Framework Preset | Vite |
+| Install Command | `npm ci` |
+| Build Command | `npm run build` |
+| Output Directory | `dist` |
+| Environment variables | None required |
 
-- **Persistent SQLite:** mount durable, writable local/block storage at the
-  chosen database location before starting the backend. The repository creates
-  the parent directory and runs additive migrations on startup; back up the
-  database before the first production start and before releases that may
-  contain migrations. Keep the service to one backend instance/process using
-  this SQLite file. Do not deploy it on ephemeral storage, a serverless
-  filesystem, or a shared/network filesystem unless SQLite locking and WAL
-  semantics are explicitly supported. Use consistent SQLite-aware backups
-  (including WAL state), and test restore procedures. For multiple concurrent
-  backend instances or unsupported persistent volumes, migrate to a
-  server-grade database before scaling; do not copy this SQLite file between
-  instances.
+The client has its own `package-lock.json`. API routing is configured in
+`client/vercel.json`, not by a Vite production proxy or a frontend API URL
+environment variable. Edit the Render rewrite destination after creating the
+Render service. Keep the listed SPA rewrites so refreshes and invitation links
+resolve to the app.
 
-- **HTTPS and sessions:** terminate TLS at the hosting platform/reverse proxy
-  and redirect HTTP to HTTPS. `NODE_ENV=production` makes session cookies
-  `Secure`; cookies are also `HttpOnly`, `SameSite=Lax`, and host-only. Do not
-  remove these attributes. If deploying across multiple origins, add a
-  same-origin proxy or deliberately configure exact credentialed CORS and
-  browser cookie behavior; the current frontend has no configurable API base
-  URL, so direct cross-origin API hosting is not supported as-is.
+### Render web service settings
 
-- **Secrets and CORS:** only the backend receives `GEMINI_API_KEY`; never set
-  it as a `VITE_*` variable or include it in client build artifacts. Set
-  `CLIENT_ORIGIN` to the exact browser origin (no wildcard and no trailing
-  route), and restrict the reverse proxy to expected routes. Keep production
-  secrets out of source control, build logs, and support screenshots. Rotate
-  any key that was accidentally exposed.
+Create a **Web Service** from this repository:
 
-- **Invitation URLs:** invitation links use `window.location.origin`, so the
-  public origin must serve the SPA route `/portal/:token`. Tokens are bearer
-  credentials: share them only with the invited client, keep access logs and
-  analytics from recording the token path (including `/api/v1/client-portals/
-  :token`), and avoid third-party scripts on portal pages. The app already
-  sends a `no-referrer` policy and stores only token hashes in SQLite; links
-  expire and can be revoked. Do not place invitation tokens in query strings,
-  tickets, public demos, or logs.
+| Setting | Value |
+| --- | --- |
+| Root Directory | `server` |
+| Runtime | Node |
+| Build Command | `npm ci && npm run build` |
+| Start Command | `npm start` |
+| Health Check Path | `/api/health` |
+| Node version | `24.24.0` (`NODE_VERSION` in Render service settings) |
 
-- **Release sequence:** provision the HTTPS domain/proxy and durable volume;
-  configure backend secrets and environment; build and deploy the backend;
-  confirm `/api/health`; build and publish the frontend with SPA fallback and
-  `/api/*` routing; then manually test signup/login, session persistence,
-  analysis, saved history, and a client invitation from a separate browser.
-  Confirm the invitation is unusable after expiry/revocation and that the
-  database survives a backend restart. The current repository does not include
-  a provider-specific deployment manifest; configure these settings in the
-  selected host's dashboard or infrastructure-as-code repository.
+The server binds to `0.0.0.0` and uses Render's injected `PORT`. Do not add a
+second public API hostname or point the browser directly at Render; the Vercel
+rewrite is the same-origin API URL configuration.
+
+Attach a Render Persistent Disk to the web service:
+
+| Disk setting | Value |
+| --- | --- |
+| Mount Path | `/var/data` |
+| Database path environment variable | `/var/data/briefready.sqlite` |
+
+Persistent Disks require an eligible paid Render service. Render's ordinary
+service filesystem is ephemeral; do not deploy this SQLite database without
+the disk. Keep one backend instance using this SQLite file because the database
+uses WAL mode and is not configured for multi-instance writes.
+
+### Render environment variables and security
+
+Set these in the Render service's Environment page; do not put production
+values in a checked-in file:
+
+| Variable | Value |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `NODE_VERSION` | `24.24.0` |
+| `CLIENT_ORIGIN` | Exact public Vercel origin, e.g. `https://<your-project>.vercel.app` (no trailing slash or path) |
+| `GEMINI_API_KEY` | Secret containing the Gemini key |
+| `DATABASE_PATH` | `/var/data/briefready.sqlite` |
+| `GEMINI_MODEL` | Optional; defaults to `gemini-3.5-flash-lite` |
+| `PORT` | Leave unset; Render provides it |
+
+The project validates production mode, the Gemini key, HTTPS origin, and
+absolute database path at startup. `CLIENT_ORIGIN` must match the Vercel
+production domain, including any custom domain used by clients. CORS allows
+credentials only for that configured origin. The Vercel rewrite preserves the
+browser-facing origin; keep the API rewrite in place.
+
+`NODE_ENV=production` enables `Secure` session cookies; they remain host-only,
+`HttpOnly`, and `SameSite=Lax`. TLS is provided by Vercel/Render. The Gemini
+secret belongs only in Render and must never be added to Vercel environment
+variables, `VITE_*` settings, client source, or build output.
+
+### Existing SQLite data and invitations
+
+The repository currently has a local SQLite database at
+`server/data/briefready.sqlite`, which is git-ignored. Setting `DATABASE_PATH`
+to the Render disk creates/uses a separate database there; it does not transfer
+local data. Before production startup, decide whether the existing database
+must be retained and arrange a SQLite-consistent backup/restore to the Render
+disk without overwriting the source file. Do not copy a live SQLite database
+file by itself while WAL writes may be pending. Application migrations run at
+startup; take a backup before the first start and confirm the restored data
+before inviting clients.
+
+Client invitation links are based on `window.location.origin`, so links point
+to Vercel and the `/portal/:token` rewrite serves the SPA. Tokens are bearer
+credentials: avoid exposing token paths in Render/Vercel access logs or
+analytics, and share links only with the intended client. The client already
+sets `no-referrer`; the server stores invitation token hashes only.
+
+### Deployment order
+
+1. Create the Render service and attach the persistent disk; set the environment
+   values above. Render's assigned host is shown in its service dashboard.
+2. Replace `REPLACE_WITH_RENDER_SERVICE_HOST.onrender.com` in
+   `client/vercel.json` with the exact Render hostname (for example
+   `briefready-api.onrender.com`); keep the `https://` prefix and
+   `/api/:path*` suffix unchanged.
+3. Before starting production against an empty disk, restore any required
+   existing database data to `/var/data/briefready.sqlite` using a
+   SQLite-consistent backup procedure. Do not overwrite or reset the source DB.
+4. Verify Render health at `/api/health`.
+5. Create/deploy the Vercel project with the settings above and verify login,
+   analysis, history, and a client invitation through the Vercel domain.
+6. Confirm the Render disk retains the database across a redeploy/restart and
+   that invitation links expire and revoke as expected.
+
+Do not expose public preview deployments to production data unless their access
+is protected. The project does not define a separate staging backend or staging
+database.
 
 ## Limitations and responsible use
 
