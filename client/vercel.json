@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://briefready-production-ada395f1.up.railway.app.onrender.com/api/:path*"
+      "destination": "https://briefready-production-ada395f1.up.railway.app/api/:path*"
     },
     {
       "source": "/history",
