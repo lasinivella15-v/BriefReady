@@ -9,7 +9,6 @@ import healthRouter from "./routes/health.routes.js";
 import { AnalysisRepository } from "./repositories/analysis.repository.js";
 import { AuthRepository } from "./repositories/auth.repository.js";
 import { AuthService } from "./services/auth.service.js";
-import { ResendPasswordResetEmailService } from "./services/password-reset-email.service.js";
 import { analyzeRequest } from "./services/analysis.service.js";
 import { isDevelopmentMode } from "./utils/runtime-mode.js";
 import { createClientPortalRouter } from "./routes/client-portal.routes.js";
@@ -17,14 +16,7 @@ import { createClientPortalRouter } from "./routes/client-portal.routes.js";
 const app = express();
 const analysisRepository = new AnalysisRepository(env.DATABASE_PATH);
 const authRepository = new AuthRepository(env.DATABASE_PATH);
-const authService = new AuthService(authRepository, {
-  clientOrigin: env.CLIENT_ORIGIN,
-  passwordResetEmailService: new ResendPasswordResetEmailService(
-    env.RESEND_API_KEY,
-    env.RESEND_FROM_EMAIL,
-    process.env.NODE_ENV === "production",
-  ),
-});
+const authService = new AuthService(authRepository);
 
 app.set("trust proxy", 1);
 app.use(
@@ -41,7 +33,6 @@ app.use(
     authService,
     !isDevelopmentMode(),
     env.CLIENT_ORIGIN,
-    authRepository,
   ),
 );
 app.use(

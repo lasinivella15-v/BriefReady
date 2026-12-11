@@ -9,10 +9,6 @@ import {
 } from "lucide-react";
 import { AuthRequestError } from "../services/authService";
 import PasswordStrengthIndicator from "../components/PasswordStrengthIndicator";
-import {
-  navigateTo,
-  shouldHandleClientNavigation,
-} from "../services/navigation";
 
 export type AuthMode = "login" | "signup";
 
@@ -356,20 +352,6 @@ export default function AuthPage({
                 </>
               )}
             </button>
-            {!isSignup && (
-              <a
-                href="/forgot-password"
-                onClick={(event) => {
-                  if (shouldHandleClientNavigation(event)) {
-                    event.preventDefault();
-                    navigateTo("/forgot-password");
-                  }
-                }}
-                className="br-link block text-right text-sm font-semibold"
-              >
-                Forgot password?
-              </a>
-            )}
           </form>
 
           <p className="mt-6 text-center text-sm text-slate-600">

@@ -78,7 +78,7 @@ async function startTestServer(
   app.use("/api", healthRouter);
   app.use(
     "/api/v1/auth",
-    createAuthRouter(authService, false, testOrigin, authRepository),
+    createAuthRouter(authService, false, testOrigin),
   );
   app.use(
     "/api/v1/analyses",

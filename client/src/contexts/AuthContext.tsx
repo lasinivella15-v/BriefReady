@@ -31,7 +31,6 @@ interface AuthContextValue {
   signup: (email: string, password: string) => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
-  invalidateSessionAfterPasswordReset: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -117,12 +116,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setErrorMessage("");
   }, []);
 
-  const invalidateSessionAfterPasswordReset = useCallback(() => {
-    setUser(null);
-    setStatus("unauthenticated");
-    setErrorMessage("");
-  }, []);
-
   const value = useMemo(
     () => ({
       status,
@@ -132,7 +125,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signup,
       login,
       logout,
-      invalidateSessionAfterPasswordReset,
     }),
     [
       status,
@@ -142,7 +134,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signup,
       login,
       logout,
-      invalidateSessionAfterPasswordReset,
     ],
   );
 

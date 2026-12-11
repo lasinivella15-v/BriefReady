@@ -13,30 +13,6 @@ test("Gemini model defaults to Flash-Lite and accepts an explicit override", () 
   );
 });
 
-test("Resend password reset settings are optional and backend-only", () => {
-  assert.equal(envSchema.parse({}).RESEND_API_KEY, undefined);
-  assert.equal(envSchema.parse({}).RESEND_FROM_EMAIL, undefined);
-  assert.deepEqual(
-    {
-      apiKey: envSchema.parse({
-        RESEND_API_KEY: "test-resend-key",
-        RESEND_FROM_EMAIL: "security@example.test",
-      }).RESEND_API_KEY,
-      fromEmail: envSchema.parse({
-        RESEND_API_KEY: "test-resend-key",
-        RESEND_FROM_EMAIL: "security@example.test",
-      }).RESEND_FROM_EMAIL,
-    },
-    {
-      apiKey: "test-resend-key",
-      fromEmail: "security@example.test",
-    },
-  );
-  assert.throws(() =>
-    envSchema.parse({ RESEND_FROM_EMAIL: "not-an-email" }),
-  );
-});
-
 test("production environment requires a Gemini key, HTTPS origin, and absolute database path", () => {
   assert.throws(
     () => envSchema.parse({ NODE_ENV: "production" }),

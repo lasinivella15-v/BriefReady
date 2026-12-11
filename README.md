@@ -155,8 +155,6 @@ The backend reads these settings from `server/.env` (defaults are shown):
 | `GEMINI_API_KEY` | Unset | Backend-only key required for Gemini analysis |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model |
 | `DATABASE_PATH` | `./data/briefready.sqlite` | SQLite database file path |
-| `RESEND_API_KEY` | Unset | Optional backend-only Resend API secret for password reset email |
-| `RESEND_FROM_EMAIL` | Unset | Verified sender address configured in Resend |
 
 The default database path is resolved from the backend process's working
 directory. The commands above run the backend from `server/`, so the default
@@ -173,8 +171,6 @@ records, review decisions, and checklist updates are scoped to their owner.
 | `GET` | `/api/health` | Backend health check |
 | `POST` | `/api/v1/auth/signup` | Create an account |
 | `POST` | `/api/v1/auth/login` | Sign in |
-| `POST` | `/api/v1/auth/password-reset/request` | Request a password reset email (generic response) |
-| `POST` | `/api/v1/auth/password-reset/confirm` | Set a new password using a reset token |
 | `POST` | `/api/v1/auth/logout` | Sign out and revoke the session |
 | `GET` | `/api/v1/auth/me` | Get the signed-in account |
 | `POST` | `/api/v1/analyses` | Analyze and save a request |
@@ -327,8 +323,6 @@ the repository, frontend, or Vercel build environment:
 | `GEMINI_API_KEY` | Required secret for backend Gemini requests |
 | `DATABASE_PATH` | Required: `/var/data/briefready.sqlite` |
 | `GEMINI_MODEL` | Optional; defaults to `gemini-3.5-flash-lite` |
-| `RESEND_API_KEY` | Required only to enable password-reset email; keep this backend secret in Railway |
-| `RESEND_FROM_EMAIL` | Required with `RESEND_API_KEY`; sender address on a domain verified with Resend |
 | `PORT` | Leave unset; Railway provides it |
 
 The project validates production mode, the Gemini key, HTTPS origin, and
@@ -338,31 +332,9 @@ credentials only for that configured origin.
 
 `NODE_ENV=production` enables `Secure` session cookies; they remain host-only,
 `HttpOnly`, and `SameSite=Lax`. TLS is provided by Vercel and Railway. Gemini
-and Resend secrets belong only in Railway's backend variables; never add them
+secrets belong only in Railway's backend variables; never add them
 to Vercel environment variables, `VITE_*` settings, client source, or build
 output.
-
-### Password reset email setup
-
-Password reset links are sent only when both `RESEND_API_KEY` and
-`RESEND_FROM_EMAIL` are configured on the Railway backend. Verify your sender
-domain with Resend, publish the DNS records Resend provides, and use a sender
-address on that verified domain. Keep the API key in Railway's backend
-variables; never set it in Vercel or a `VITE_*` variable. The backend must also
-run with `NODE_ENV=production` to enable delivery; email is disabled during
-development and tests. If email settings are missing or Resend delivery fails,
-the request endpoint still returns the same generic response used for unknown
-accounts.
-
-Password reset rate-limit counters are stored in SQLite and are shared by
-processes using the same database file. Keep the backend at one replica;
-independently mounted database files cannot share rate-limit state.
-
-Reset tokens are single-use, expire after 20 minutes, and are stored only as
-SHA-256 hashes. The email link places its token in the URL fragment; the
-browser removes the fragment before submitting the token to the backend. A
-successful reset changes the password and revokes all active sessions in one
-database transaction.
 
 ### Existing SQLite data and invitations
 
@@ -395,8 +367,8 @@ sets `no-referrer`; the server stores invitation token hashes only.
    `/var/data/briefready.sqlite` using a SQLite-consistent backup procedure
    before starting the service. Do not reset or overwrite the source database.
 5. Deploy and verify the backend health endpoint, then verify login, analysis,
-   history, password-reset email configuration, and a client invitation
-   through the Vercel domain. Confirm the database remains available after a
+   history, and a client invitation through the Vercel domain. Confirm the
+   database remains available after a
    Railway restart or redeploy.
 
 Do not expose public preview deployments to production data unless their access
