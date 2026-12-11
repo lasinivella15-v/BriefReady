@@ -1381,10 +1381,18 @@ textarea {
   .br-auth-nav-top {
     justify-content: space-between;
     gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+
+  .br-shell-brand {
+    flex: 1 1 10rem;
+    min-width: 10rem;
   }
 
   .br-auth-nav-actions {
     gap: 0.5rem;
+    flex: 0 0 auto;
+    margin-left: auto;
   }
 
   .br-notification {
@@ -2124,7 +2132,20 @@ textarea {
     }
 
     .br-auth-nav-top {
-      align-items: center;
+      align-items: stretch;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .br-shell-brand {
+      flex: 0 0 auto;
+      min-width: 0;
+    }
+
+    .br-auth-nav-actions {
+      width: 100%;
+      justify-content: space-between;
+      margin-left: 0;
     }
 
     .br-notification-panel {
