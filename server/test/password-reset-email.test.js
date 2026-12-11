@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ResendPasswordResetEmailService } from "../dist/services/password-reset-email.service.js";
+import {
+  PasswordResetEmailDeliveryError,
+  ResendPasswordResetEmailService,
+} from "../dist/services/password-reset-email.service.js";
 
 test("Resend delivery uses only configured backend credentials and sends the reset link", async () => {
   let requestUrl;
@@ -35,24 +38,42 @@ test("Resend delivery uses only configured backend credentials and sends the res
 });
 
 test("Resend failures return a generic error without provider response content", async () => {
-  const failingServices = [
-    new ResendPasswordResetEmailService(
-      "test-resend-key",
-      "security@example.test",
-      true,
-      async () => new Response("private provider response", { status: 503 }),
-    ),
-    new ResendPasswordResetEmailService(
-      "test-resend-key",
-      "security@example.test",
-      true,
-      async () => {
-        throw new Error("private network diagnostic");
+  const failingCases = [
+    {
+      service: new ResendPasswordResetEmailService(
+        "test-resend-key",
+        "security@example.test",
+        true,
+        async () =>
+          new Response("private provider response", {
+            status: 503,
+            headers: { "x-resend-id": "123e4567-e89b-12d3-a456-426614174000" },
+          }),
+      ),
+      diagnostics: {
+        provider: "resend",
+        category: "provider_server_error",
+        httpStatus: 503,
+        requestId: "123e4567-e89b-12d3-a456-426614174000",
       },
-    ),
+    },
+    {
+      service: new ResendPasswordResetEmailService(
+        "test-resend-key",
+        "security@example.test",
+        true,
+        async () => {
+          throw new Error("private network diagnostic");
+        },
+      ),
+      diagnostics: {
+        provider: "resend",
+        category: "network_error",
+      },
+    },
   ];
 
-  for (const service of failingServices) {
+  for (const { service, diagnostics } of failingCases) {
     await assert.rejects(
       service.sendPasswordResetEmail(
         "person@example.test",
@@ -61,6 +82,8 @@ test("Resend failures return a generic error without provider response content",
       (error) => {
         assert.equal(error.message, "Password reset email delivery failed.");
         assert.equal(error.message.includes("private"), false);
+        assert.equal(error instanceof PasswordResetEmailDeliveryError, true);
+        assert.deepEqual(error.diagnostics, diagnostics);
         return true;
       },
     );

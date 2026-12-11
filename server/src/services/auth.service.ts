@@ -4,7 +4,10 @@ import {
   createCompromisedPasswordChecker,
   type CompromisedPasswordChecker,
 } from "./compromised-password.service.js";
-import type { PasswordResetEmailService } from "./password-reset-email.service.js";
+import {
+  PasswordResetEmailDeliveryError,
+  type PasswordResetEmailService,
+} from "./password-reset-email.service.js";
 import { isCommonOrEasilyGuessedPassword } from "./password-policy.js";
 import { AuthRepository } from "../repositories/auth.repository.js";
 import type { AuthenticatedUser } from "../types/auth.types.js";
@@ -161,8 +164,12 @@ export class AuthService {
         email,
         resetUrl,
       );
-    } catch {
-      console.error(passwordResetEmailDelivery);
+    } catch (error) {
+      const diagnostics =
+        error instanceof PasswordResetEmailDeliveryError
+          ? error.diagnostics
+          : { provider: "unknown", category: "unknown_failure" };
+      console.error(passwordResetEmailDelivery, diagnostics);
       try {
         this.authRepository.deleteUnusedPasswordResetToken(tokenHash);
       } catch {

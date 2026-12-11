@@ -5,6 +5,52 @@ export interface PasswordResetEmailService {
   sendPasswordResetEmail(email: string, resetUrl: string): Promise<void>;
 }
 
+export interface PasswordResetEmailFailureDiagnostics {
+  provider: "resend";
+  category:
+    | "provider_request_rejected"
+    | "provider_auth_or_sender_restriction"
+    | "provider_rate_limited"
+    | "provider_server_error"
+    | "provider_http_error"
+    | "network_error"
+    | "timeout";
+  httpStatus?: number;
+  requestId?: string;
+}
+
+export class PasswordResetEmailDeliveryError extends Error {
+  constructor(readonly diagnostics: PasswordResetEmailFailureDiagnostics) {
+    super("Password reset email delivery failed.");
+    this.name = "PasswordResetEmailDeliveryError";
+  }
+}
+
+function categoryForHttpStatus(
+  status: number,
+): PasswordResetEmailFailureDiagnostics["category"] {
+  if (status === 400 || status === 422) {
+    return "provider_request_rejected";
+  }
+  if (status === 401 || status === 403) {
+    return "provider_auth_or_sender_restriction";
+  }
+  if (status === 429) {
+    return "provider_rate_limited";
+  }
+  if (status >= 500) {
+    return "provider_server_error";
+  }
+  return "provider_http_error";
+}
+
+function readProviderRequestId(response: Response): string | undefined {
+  const requestId = response.headers.get("x-resend-id");
+  return requestId && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(requestId)
+    ? requestId
+    : undefined;
+}
+
 export class ResendPasswordResetEmailService
   implements PasswordResetEmailService
 {
@@ -46,12 +92,24 @@ export class ResendPasswordResetEmailService
         redirect: "error",
         signal: AbortSignal.timeout(8_000),
       });
-    } catch {
-      throw new Error("Password reset email delivery failed.");
+    } catch (error) {
+      throw new PasswordResetEmailDeliveryError({
+        provider: "resend",
+        category:
+          error instanceof Error && error.name === "TimeoutError"
+            ? "timeout"
+            : "network_error",
+      });
     }
 
     if (!response.ok) {
-      throw new Error("Password reset email delivery failed.");
+      const requestId = readProviderRequestId(response);
+      throw new PasswordResetEmailDeliveryError({
+        provider: "resend",
+        category: categoryForHttpStatus(response.status),
+        httpStatus: response.status,
+        ...(requestId ? { requestId } : {}),
+      });
     }
   }
 }

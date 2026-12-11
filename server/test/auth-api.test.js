@@ -16,6 +16,7 @@ import {
 } from "../dist/middleware/error-handler.js";
 import { createLoginRateLimit } from "../dist/middleware/login-rate-limit.js";
 import { createAuthRouter } from "../dist/routes/auth.routes.js";
+import { ResendPasswordResetEmailService } from "../dist/services/password-reset-email.service.js";
 
 const testOrigin = "https://briefready.test";
 
@@ -1331,17 +1332,28 @@ test("password reset rolls back token consumption and password update if session
   assert.equal(resetToken.used_at, null);
 });
 
-test("missing email configuration and provider failures return the same generic response without retaining reset tokens", async (context) => {
+test("provider failures log only safe diagnostics and preserve the generic reset response", async (context) => {
   const directory = mkdtempSync(join(tmpdir(), "briefready-password-reset-mail-failure-"));
   const databasePath = join(directory, "briefready.sqlite");
+  const apiKey = "private-resend-api-key";
+  const recipient = "person@example.test";
+  const unsafeProviderBody =
+    "private-resend-api-key person@example.test private-password private-token https://briefready.test/reset-password#private-token";
+  const requestId = "123e4567-e89b-12d3-a456-426614174000";
+  const logged = [];
+  const originalConsoleError = console.error;
   const server = await startAuthServer(
     {
-      passwordResetEmailService: {
-        enabled: true,
-        async sendPasswordResetEmail() {
-          throw new Error("provider response contains private data");
-        },
-      },
+      passwordResetEmailService: new ResendPasswordResetEmailService(
+        apiKey,
+        "security@example.test",
+        true,
+        async () =>
+          new Response(unsafeProviderBody, {
+            status: 403,
+            headers: { "x-resend-id": requestId },
+          }),
+      ),
     },
     databasePath,
   );
@@ -1350,22 +1362,50 @@ test("missing email configuration and provider failures return the same generic 
     rmSync(directory, { recursive: true, force: true });
   });
 
-  await postJson(server.baseUrl, "signup", credentials());
-  const failedProvider = await postJson(
-    server.baseUrl,
-    "password-reset/request",
-    { email: "person@example.test" },
-  );
-  const unknownAccount = await postJson(
-    server.baseUrl,
-    "password-reset/request",
-    { email: "nobody@example.test" },
-  );
-  assert.equal(failedProvider.status, 202);
-  assert.equal(unknownAccount.status, 202);
-  const failedBody = await failedProvider.text();
-  assert.equal(failedBody, await unknownAccount.text());
-  assert.equal(failedBody.includes("provider response contains private data"), false);
+  console.error = (...args) => logged.push(args);
+  try {
+    await postJson(server.baseUrl, "signup", credentials());
+    const failedProvider = await postJson(
+      server.baseUrl,
+      "password-reset/request",
+      { email: recipient },
+    );
+    const unknownAccount = await postJson(
+      server.baseUrl,
+      "password-reset/request",
+      { email: "nobody@example.test" },
+    );
+    assert.equal(failedProvider.status, 202);
+    assert.equal(unknownAccount.status, 202);
+    const failedBody = await failedProvider.text();
+    assert.equal(failedBody, await unknownAccount.text());
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  assert.deepEqual(logged, [
+    [
+      "Password reset email delivery failed.",
+      {
+        provider: "resend",
+        category: "provider_auth_or_sender_restriction",
+        httpStatus: 403,
+        requestId,
+      },
+    ],
+  ]);
+  const serializedLog = JSON.stringify(logged);
+  for (const sensitiveValue of [
+    apiKey,
+    recipient,
+    "private-password",
+    "private-token",
+    "https://briefready.test/reset-password",
+    unsafeProviderBody,
+  ]) {
+    assert.equal(serializedLog.includes(sensitiveValue), false);
+  }
 
   const database = new DatabaseSync(databasePath, { readOnly: true });
   const remainingTokens = database
