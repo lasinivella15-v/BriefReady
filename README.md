@@ -179,6 +179,10 @@ records, review decisions, and checklist updates are scoped to their owner.
 | `PUT` | `/api/v1/analyses/:analysisId/clarification-responses/:responseId/review` | Review a client answer and optionally add a note |
 | `GET` | `/api/v1/client-portals/:token` | Read the analysis and clarification questions scoped to a valid invitation |
 | `PUT` | `/api/v1/client-portals/:token/clarifications/:clarificationId` | Submit or update an answer using the invitation |
+| `GET` | `/api/v1/notifications?limit=10&offset=0` | List the signed-in user's notifications |
+| `GET` | `/api/v1/notifications/unread-count` | Get the signed-in user's unread notification count |
+| `PATCH` | `/api/v1/notifications/:notificationId/read` | Mark one owned notification as read |
+| `POST` | `/api/v1/notifications/read-all` | Mark all of the signed-in user's notifications as read |
 
 History accepts `limit` and `offset` for pagination and optional `search` and
 `status` (`all`, `needs_review`, or `reviewed`) filters. The analysis request body contains an `inputText` string. The API preserves it
@@ -200,6 +204,9 @@ tables, owner association, and separate per-deliverable checklist state.
 Additive migrations also store candidate decision events, client invitations,
 clarification responses, and response events. Checklist updates and review
 decisions survive refresh and subsequent sign-in to the same account.
+Owner-scoped in-app notifications are also persisted, deduplicated against
+their source events, and shown in the authenticated navigation bell. The
+notification list refreshes periodically while the session is active.
 The database file is git-ignored; back it up and protect it as application data.
 
 Analyses that existed before account ownership was added may remain unowned in

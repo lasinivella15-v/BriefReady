@@ -135,7 +135,7 @@ test("migrates a legacy analysis database without changing or claiming its rows"
 
     assert.ok(columns.includes("user_id"));
     assert.equal(row.user_id, null);
-    assert.deepEqual(migrations, [1, 2, 3, 4, 5]);
+    assert.deepEqual(migrations, [1, 2, 3, 4, 5, 6]);
     assert.equal(checklistCount, 0);
     assert.equal(reviewCount, 1);
     assert.equal(reviewEventCount, 0);
@@ -159,6 +159,12 @@ test("fresh schema enforces foreign keys, unique emails, and nullable legacy own
       )
       .get();
     assert.ok(reviewEventTable);
+    const notificationTable = database
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notifications'",
+      )
+      .get();
+    assert.ok(notificationTable);
 
     const columns = database
       .prepare("PRAGMA table_info(analyses)")
@@ -261,7 +267,7 @@ test("fresh schema enforces foreign keys, unique emails, and nullable legacy own
     assert.equal(
       database.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get()
         .count,
-      5,
+      6,
     );
   } finally {
     database.close();

@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import BriefReadyMark from "./BriefReadyMark";
+import NotificationBell from "./NotificationBell";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { AuthRequestError } from "../services/authService";
@@ -137,6 +138,7 @@ export default function Navbar() {
       <div className="br-auth-nav-top">
         {brand}
         <div className="br-auth-nav-actions">
+          <NotificationBell />
           <button
             type="button"
             aria-label="Log out"

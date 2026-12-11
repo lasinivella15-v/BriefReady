@@ -4,6 +4,7 @@ import { env } from "./config/env.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { createAnalysisRouter } from "./routes/analysis.routes.js";
 import { createAuthRouter } from "./routes/auth.routes.js";
+import { createNotificationRouter } from "./routes/notification.routes.js";
 import healthRouter from "./routes/health.routes.js";
 import { AnalysisRepository } from "./repositories/analysis.repository.js";
 import { AuthRepository } from "./repositories/auth.repository.js";
@@ -34,6 +35,14 @@ app.use(
   "/api/v1/analyses",
   createAnalysisRouter(
     analyzeRequest,
+    analysisRepository,
+    authService,
+    !isDevelopmentMode(),
+  ),
+);
+app.use(
+  "/api/v1/notifications",
+  createNotificationRouter(
     analysisRepository,
     authService,
     !isDevelopmentMode(),

@@ -15,6 +15,9 @@ import type {
   ClarificationResponse,
   ClarificationResponseStatus,
   ClientPortalAnalysis,
+  NotificationPage,
+  NotificationType,
+  UserNotification,
 } from "../types/api.types.js";
 import type { RequirementExtraction } from "../types/extraction.types.js";
 import type { DeliverableChecklistState } from "../types/analysis-output.types.js";
@@ -58,6 +61,72 @@ function requireText(value: SQLOutputValue | undefined, field: string): string {
   }
 
   return value;
+}
+
+function nullableText(value: SQLOutputValue | undefined): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function isNotificationType(value: string): value is NotificationType {
+  return (
+    value === "analysis_completed" ||
+    value === "client_answer_submitted" ||
+    value === "collaboration_status_changed"
+  );
+}
+
+function toUserNotification(
+  row: Record<string, SQLOutputValue> | undefined,
+): UserNotification {
+  const type = requireText(row?.type, "notification type");
+  if (!isNotificationType(type)) {
+    throw new Error("Stored notification type is invalid.");
+  }
+
+  return {
+    id: requireText(row?.id, "notification id"),
+    type,
+    title: requireText(row?.title, "notification title"),
+    message: requireText(row?.message, "notification message"),
+    analysisId: nullableText(row?.analysis_id),
+    responseId: nullableText(row?.response_id),
+    readAt: nullableText(row?.read_at),
+    createdAt: requireText(row?.created_at, "notification creation date"),
+  };
+}
+
+function insertNotification(
+  database: DatabaseSync,
+  notification: {
+    userId: string;
+    type: NotificationType;
+    title: string;
+    message: string;
+    analysisId: string | null;
+    responseId: string | null;
+    dedupeKey: string;
+    createdAt: string;
+  },
+): void {
+  database
+    .prepare(
+      `INSERT INTO notifications
+         (id, user_id, type, title, message, analysis_id, response_id,
+          dedupe_key, read_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+       ON CONFLICT (user_id, dedupe_key) DO NOTHING`,
+    )
+    .run(
+      randomUUID(),
+      notification.userId,
+      notification.type,
+      notification.title,
+      notification.message,
+      notification.analysisId,
+      notification.responseId,
+      notification.dedupeKey,
+      notification.createdAt,
+    );
 }
 
 function parseExtraction(
@@ -133,6 +202,18 @@ export class AnalysisRepository {
       );
       for (const candidate of safeExtraction.candidates) {
         insertReviewItem.run(id, candidate.temporaryId);
+      }
+      if (userId) {
+        insertNotification(this.database, {
+          userId,
+          type: "analysis_completed",
+          title: "Analysis complete",
+          message: "Your project request is ready to review.",
+          analysisId: id,
+          responseId: null,
+          dedupeKey: `analysis:${id}`,
+          createdAt,
+        });
       }
       this.database.exec("COMMIT");
     } catch (error) {
@@ -474,13 +555,19 @@ export class AnalysisRepository {
     const tokenHash = hashInvitationToken(rawToken);
     const invitation = this.database
       .prepare(
-        "SELECT id FROM analysis_client_invitations WHERE token_hash = ?",
+        `SELECT id, created_by_user_id
+         FROM analysis_client_invitations
+         WHERE token_hash = ?`,
       )
       .get(tokenHash) as Record<string, SQLOutputValue> | undefined;
     if (!invitation) {
       return null;
     }
     const invitationId = requireText(invitation.id, "invitation id");
+    const ownerUserId = requireText(
+      invitation.created_by_user_id,
+      "invitation owner",
+    );
     const existing = this.database
       .prepare(
         `SELECT id, status FROM analysis_clarification_responses
@@ -507,6 +594,7 @@ export class AnalysisRepository {
       existing
         ? requireText(existing.status, "response status")
         : "submitted";
+    const eventId = randomUUID();
 
     this.database.exec("BEGIN IMMEDIATE");
     try {
@@ -545,12 +633,22 @@ export class AnalysisRepository {
            VALUES (?, ?, NULL, ?, ?, 'submitted', NULL, ?)`,
         )
         .run(
-          randomUUID(),
+          eventId,
           responseId,
           existing ? "resubmitted" : "submitted",
           existing ? beforeStatus : null,
           timestamp,
         );
+      insertNotification(this.database, {
+        userId: ownerUserId,
+        type: "client_answer_submitted",
+        title: existing ? "Client updated an answer" : "Client submitted an answer",
+        message: "A client submitted a response to a clarification question.",
+        analysisId: portal.analysisId,
+        responseId,
+        dedupeKey: `clarification-event:${eventId}`,
+        createdAt: timestamp,
+      });
       this.database.exec("COMMIT");
     } catch (error) {
       this.database.exec("ROLLBACK");
@@ -604,6 +702,7 @@ export class AnalysisRepository {
       throw new Error("Stored clarification response status is invalid.");
     }
     const timestamp = new Date().toISOString();
+    const eventId = randomUUID();
 
     this.database.exec("BEGIN IMMEDIATE");
     try {
@@ -622,7 +721,7 @@ export class AnalysisRepository {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
-          randomUUID(),
+          eventId,
           responseId,
           userId,
           status,
@@ -631,6 +730,18 @@ export class AnalysisRepository {
           note,
           timestamp,
         );
+      if (beforeStatus !== status) {
+        insertNotification(this.database, {
+          userId,
+          type: "collaboration_status_changed",
+          title: "Collaboration status changed",
+          message: `A clarification response changed from ${beforeStatus} to ${status}.`,
+          analysisId,
+          responseId,
+          dedupeKey: `clarification-event:${eventId}`,
+          createdAt: timestamp,
+        });
+      }
       this.database.exec("COMMIT");
     } catch (error) {
       this.database.exec("ROLLBACK");
@@ -719,6 +830,93 @@ export class AnalysisRepository {
         };
       }),
     };
+  }
+
+  listNotificationsForUser(
+    userId: string,
+    limit: number,
+    offset: number,
+  ): NotificationPage {
+    const rows = this.database
+      .prepare(
+        `SELECT id, type, title, message, analysis_id, response_id, read_at,
+                created_at
+         FROM notifications
+         WHERE user_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(userId, limit, offset) as Array<Record<string, SQLOutputValue>>;
+    const total = Number(
+      (
+        this.database
+          .prepare(
+            "SELECT COUNT(*) AS total FROM notifications WHERE user_id = ?",
+          )
+          .get(userId) as Record<string, SQLOutputValue> | undefined
+      )?.total ?? 0,
+    );
+    const unreadCount = this.getUnreadNotificationCountForUser(userId);
+
+    return {
+      notifications: rows.map(toUserNotification),
+      unreadCount,
+      pagination: {
+        limit,
+        offset,
+        total,
+        hasMore: offset + limit < total,
+      },
+    };
+  }
+
+  getUnreadNotificationCountForUser(userId: string): number {
+    const result = this.database
+      .prepare(
+        `SELECT COUNT(*) AS count
+         FROM notifications
+         WHERE user_id = ? AND read_at IS NULL`,
+      )
+      .get(userId) as Record<string, SQLOutputValue> | undefined;
+    return Number(result?.count ?? 0);
+  }
+
+  markNotificationReadForUser(
+    notificationId: string,
+    userId: string,
+  ): UserNotification | null {
+    const readAt = new Date().toISOString();
+    this.database
+      .prepare(
+        `UPDATE notifications
+         SET read_at = COALESCE(read_at, ?)
+         WHERE id = ? AND user_id = ?`,
+      )
+      .run(readAt, notificationId, userId);
+
+    const row = this.database
+      .prepare(
+        `SELECT id, type, title, message, analysis_id, response_id, read_at,
+                created_at
+         FROM notifications
+         WHERE id = ? AND user_id = ?`,
+      )
+      .get(notificationId, userId) as
+      | Record<string, SQLOutputValue>
+      | undefined;
+    return row ? toUserNotification(row) : null;
+  }
+
+  markAllNotificationsReadForUser(userId: string): number {
+    const readAt = new Date().toISOString();
+    const result = this.database
+      .prepare(
+        `UPDATE notifications
+         SET read_at = ?
+         WHERE user_id = ? AND read_at IS NULL`,
+      )
+      .run(readAt, userId);
+    return Number(result.changes);
   }
 
   updateReviewItems(

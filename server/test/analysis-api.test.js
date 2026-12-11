@@ -18,6 +18,7 @@ import {
 } from "../dist/middleware/error-handler.js";
 import { createAnalysisService } from "../dist/services/analysis.service.js";
 import { createClientPortalRouter } from "../dist/routes/client-portal.routes.js";
+import { createNotificationRouter } from "../dist/routes/notification.routes.js";
 
 const testPasswordHasher = {
   async hash() {
@@ -84,6 +85,10 @@ async function startTestServer(
       authService,
       false,
     ),
+  );
+  app.use(
+    "/api/v1/notifications",
+    createNotificationRouter(analysisRepository, authService, false),
   );
   app.use(
     "/api/v1/client-portals",
@@ -504,6 +509,131 @@ test("analysis routes require an authenticated session", async (context) => {
     assert.equal(response.status, 401);
     assert.equal(body.error.code, "UNAUTHENTICATED");
   }
+});
+
+test("notification APIs paginate, count, update, and isolate notifications by owner", async (context) => {
+  const server = await startTestServer(async () => ({ candidates: [] }));
+  context.after(() => server.close());
+  const owner = await createUserSession(server, "notifications-owner@example.test");
+  const other = await createUserSession(server, "notifications-other@example.test");
+
+  const notificationDatabase = new DatabaseSync(server.databasePath);
+  const insertNotification = notificationDatabase.prepare(
+    `INSERT INTO notifications
+       (id, user_id, type, title, message, analysis_id, response_id,
+        dedupe_key, read_at, created_at)
+     VALUES (?, ?, 'analysis_completed', 'Analysis complete', ?, NULL, NULL,
+             ?, NULL, ?)`,
+  );
+  for (let index = 1; index <= 3; index += 1) {
+    insertNotification.run(
+      `00000000-0000-4000-8000-00000000000${index}`,
+      owner.user.id,
+      `Request ${index} is ready to review.`,
+      `test-analysis-${index}`,
+      `2026-12-10T12:00:0${index}.000Z`,
+    );
+  }
+  notificationDatabase.close();
+
+  for (const [path, init] of [
+    ["/api/v1/notifications?limit=1&offset=0", {}],
+    ["/api/v1/notifications/unread-count", {}],
+    ["/api/v1/notifications/read-all", { method: "POST" }],
+    [
+      "/api/v1/notifications/00000000-0000-4000-8000-000000000001/read",
+      { method: "PATCH" },
+    ],
+  ]) {
+    const response = await fetch(`${server.baseUrl}${path}`, init);
+    assert.equal(response.status, 401);
+  }
+
+  const invalidPaginationResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications?limit=0`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(invalidPaginationResponse.status, 400);
+
+  const firstPageResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications?limit=1&offset=0`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(firstPageResponse.status, 200);
+  const firstPage = await firstPageResponse.json();
+  assert.equal(firstPage.notifications.length, 1);
+  assert.equal(firstPage.unreadCount, 3);
+  assert.equal(firstPage.pagination.total, 3);
+  assert.equal(firstPage.pagination.hasMore, true);
+  assert.equal("userId" in firstPage.notifications[0], false);
+  assert.equal("dedupeKey" in firstPage.notifications[0], false);
+  const notificationId = firstPage.notifications[0].id;
+
+  const otherPageResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications?limit=10&offset=0`,
+    { headers: { cookie: other.cookie } },
+  );
+  assert.equal(otherPageResponse.status, 200);
+  const otherPage = await otherPageResponse.json();
+  assert.deepEqual(otherPage.notifications, []);
+  assert.equal(otherPage.unreadCount, 0);
+
+  const ownerCountResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications/unread-count`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(ownerCountResponse.status, 200);
+  assert.deepEqual(await ownerCountResponse.json(), { unreadCount: 3 });
+
+  const otherReadAllResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications/read-all`,
+    { method: "POST", headers: { cookie: other.cookie } },
+  );
+  assert.equal(otherReadAllResponse.status, 200);
+  assert.deepEqual(await otherReadAllResponse.json(), {
+    updatedCount: 0,
+    unreadCount: 0,
+  });
+
+  const otherMarkResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications/${notificationId}/read`,
+    { method: "PATCH", headers: { cookie: other.cookie } },
+  );
+  assert.equal(otherMarkResponse.status, 404);
+
+  const invalidIdResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications/not-a-uuid/read`,
+    { method: "PATCH", headers: { cookie: owner.cookie } },
+  );
+  assert.equal(invalidIdResponse.status, 400);
+
+  const markReadResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications/${notificationId}/read`,
+    { method: "PATCH", headers: { cookie: owner.cookie } },
+  );
+  assert.equal(markReadResponse.status, 200);
+  const markedRead = await markReadResponse.json();
+  assert.equal(markedRead.notification.id, notificationId);
+  assert.ok(markedRead.notification.readAt);
+  assert.equal(markedRead.unreadCount, 2);
+
+  const markAllResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications/read-all`,
+    { method: "POST", headers: { cookie: owner.cookie } },
+  );
+  assert.equal(markAllResponse.status, 200);
+  assert.deepEqual(await markAllResponse.json(), {
+    updatedCount: 2,
+    unreadCount: 0,
+  });
+
+  const refreshedResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications?limit=10&offset=0`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const refreshed = await refreshedResponse.json();
+  assert.equal(refreshed.unreadCount, 0);
+  assert.ok(refreshed.notifications.every((notification) => notification.readAt));
 });
 
 test("deliverable checklist updates are independent and restricted to the analysis owner", async (context) => {
@@ -1310,6 +1440,19 @@ test("client invitations isolate portal access and persist owner-reviewed answer
   assert.equal(accepted.status, "accepted");
   assert.equal(accepted.ownerNote, "Confirmed with the project owner.");
 
+  const repeatedAcceptResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/clarification-responses/${responseId}/review`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie: owner.cookie },
+      body: JSON.stringify({
+        status: "accepted",
+        note: "Confirmed with the project owner.",
+      }),
+    },
+  );
+  assert.equal(repeatedAcceptResponse.status, 200);
+
   const refreshedResponsesResponse = await fetch(
     `${server.baseUrl}/api/v1/analyses/${created.id}/clarification-responses`,
     { headers: { cookie: owner.cookie } },
@@ -1391,6 +1534,40 @@ test("client invitations isolate portal access and persist owner-reviewed answer
   assert.equal(
     ownerRefresh.responses[0].answerText,
     "Support cash and online card payments.",
+  );
+
+  const notificationResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications?limit=50&offset=0`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(notificationResponse.status, 200);
+  const notificationPage = await notificationResponse.json();
+  assert.equal(notificationPage.unreadCount, 6);
+  assert.equal(notificationPage.pagination.total, 6);
+  assert.equal(
+    notificationPage.notifications.filter(
+      (notification) => notification.type === "analysis_completed",
+    ).length,
+    1,
+  );
+  assert.equal(
+    notificationPage.notifications.filter(
+      (notification) => notification.type === "client_answer_submitted",
+    ).length,
+    2,
+  );
+  assert.equal(
+    notificationPage.notifications.filter(
+      (notification) => notification.type === "collaboration_status_changed",
+    ).length,
+    3,
+  );
+  assert.ok(
+    notificationPage.notifications.every(
+      (notification) =>
+        notification.analysisId === created.id &&
+        notification.readAt === null,
+    ),
   );
 
   const expiryDatabase = new DatabaseSync(server.databasePath);

@@ -238,6 +238,39 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 6,
+    name: "add-user-notifications",
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS notifications (
+          id TEXT PRIMARY KEY NOT NULL,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          type TEXT NOT NULL CHECK (type IN (
+            'analysis_completed',
+            'client_answer_submitted',
+            'collaboration_status_changed'
+          )),
+          title TEXT NOT NULL
+            CHECK (length(trim(title)) BETWEEN 1 AND 120),
+          message TEXT NOT NULL
+            CHECK (length(trim(message)) BETWEEN 1 AND 500),
+          analysis_id TEXT REFERENCES analyses(id) ON DELETE CASCADE,
+          response_id TEXT
+            REFERENCES analysis_clarification_responses(id) ON DELETE CASCADE,
+          dedupe_key TEXT NOT NULL
+            CHECK (length(trim(dedupe_key)) BETWEEN 1 AND 200),
+          read_at TEXT CHECK (read_at IS NULL OR julianday(read_at) IS NOT NULL),
+          created_at TEXT NOT NULL CHECK (julianday(created_at) IS NOT NULL),
+          UNIQUE (user_id, dedupe_key)
+        );
+        CREATE INDEX IF NOT EXISTS notifications_user_created_idx
+          ON notifications (user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS notifications_user_unread_idx
+          ON notifications (user_id, read_at, created_at DESC);
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync): void {
