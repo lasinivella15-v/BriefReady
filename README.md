@@ -270,6 +270,10 @@ environment variable. Edit the Render rewrite destination after creating the
 Render service. Keep the listed SPA rewrites so refreshes and invitation links
 resolve to the app.
 
+Vercel Git deployments require the commit author email to be verified on the
+GitHub account connected to the Vercel project. Set the repository-local
+`user.email` to one of that account's verified addresses before committing.
+
 ### Render web service settings
 
 Create a **Web Service** from this repository:
