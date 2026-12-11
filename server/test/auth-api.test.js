@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import argon2 from "argon2";
 import express from "express";
 import { test } from "node:test";
 import { AuthRepository } from "../dist/repositories/auth.repository.js";
@@ -13,7 +14,10 @@ import {
   errorHandler,
   notFoundHandler,
 } from "../dist/middleware/error-handler.js";
+import { createLoginRateLimit } from "../dist/middleware/login-rate-limit.js";
 import { createAuthRouter } from "../dist/routes/auth.routes.js";
+
+const testOrigin = "https://briefready.test";
 
 class TestPasswordHasher {
   async hash(password) {
@@ -38,8 +42,16 @@ async function startAuthServer(
     now: options.now,
   });
   const app = express();
+  app.set("trust proxy", 1);
   app.use(express.json({ limit: "100kb" }));
-  app.use("/api/v1/auth", createAuthRouter(service, options.secureCookies ?? false));
+  app.use(
+    "/api/v1/auth",
+    createAuthRouter(
+      service,
+      options.secureCookies ?? false,
+      options.allowedOrigin ?? testOrigin,
+    ),
+  );
   app.use(notFoundHandler);
   app.use(errorHandler);
 
@@ -84,6 +96,7 @@ async function postJson(baseUrl, route, body, headers = {}) {
     method: "POST",
     headers: {
       "content-type": "application/json",
+      origin: testOrigin,
       ...headers,
     },
     body: JSON.stringify(body),
@@ -194,6 +207,151 @@ test("unknown email and incorrect password return the same generic login failure
   assert.equal(unknownEmail.status, 401);
   assert.deepEqual(unknownEmailBody, wrongPasswordBody);
   assert.equal(wrongPassword.headers.get("set-cookie"), null);
+});
+
+test("login rate limiting blocks repeated failed attempts", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+  await postJson(server.baseUrl, "signup", credentials());
+
+  let blockedResponse;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const response = await postJson(
+      server.baseUrl,
+      "login",
+      credentials("person@example.test", "wrong password for this account"),
+      { "x-forwarded-for": `198.51.100.${attempt + 1}` },
+    );
+    if (response.status === 429) {
+      blockedResponse = response;
+      break;
+    }
+    assert.equal(response.status, 401);
+  }
+
+  assert.ok(blockedResponse, "repeated login failures should be rate limited");
+  assert.ok(blockedResponse.headers.get("retry-after"));
+});
+
+test("login rate-limit cooldown expires and allows a later attempt", async (context) => {
+  let now = 1_000_000;
+  const app = express();
+  app.use(express.json());
+  app.post(
+    "/login",
+    createLoginRateLimit(() => now),
+    (_request, response) => response.status(401).json({ error: "invalid" }),
+  );
+  app.use(errorHandler);
+  const server = createServer(app);
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  context.after(
+    () =>
+      new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  );
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const url = `http://127.0.0.1:${address.port}/login`;
+  const submit = () =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "person@example.test" }),
+    });
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    assert.equal((await submit()).status, 401);
+  }
+  const blocked = await submit();
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.headers.get("retry-after")) > 0);
+
+  now += 15 * 60 * 1_000 + 1;
+  assert.equal((await submit()).status, 401);
+});
+
+test("cross-origin signup is rejected without creating an account", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+
+  const response = await postJson(
+    server.baseUrl,
+    "signup",
+    credentials("cross-origin@example.test"),
+    { origin: "https://attacker.example" },
+  );
+
+  assert.equal(response.status, 403);
+  assert.equal(server.repository.getUserByEmail("cross-origin@example.test"), null);
+});
+
+test("missing and opaque origins are rejected for signup", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+
+  const missingOrigin = await fetch(
+    `${server.baseUrl}/api/v1/auth/signup`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(credentials("missing-origin@example.test")),
+    },
+  );
+  const opaqueOrigin = await postJson(
+    server.baseUrl,
+    "signup",
+    credentials("opaque-origin@example.test"),
+    { origin: "null" },
+  );
+
+  assert.equal(missingOrigin.status, 403);
+  assert.equal(opaqueOrigin.status, 403);
+  assert.equal(
+    server.repository.getUserByEmail("missing-origin@example.test"),
+    null,
+  );
+  assert.equal(
+    server.repository.getUserByEmail("opaque-origin@example.test"),
+    null,
+  );
+});
+
+test("cross-origin login is rejected without creating a session", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+  await postJson(server.baseUrl, "signup", credentials());
+
+  const response = await postJson(
+    server.baseUrl,
+    "login",
+    credentials(),
+    { origin: "https://attacker.example" },
+  );
+
+  assert.equal(response.status, 403);
+  assert.equal(response.headers.get("set-cookie"), null);
+});
+
+test("cross-origin logout is rejected and leaves the session active", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+  const signupResponse = await postJson(server.baseUrl, "signup", credentials());
+  const { cookie, token } = getCookie(signupResponse);
+
+  const response = await postJson(
+    server.baseUrl,
+    "logout",
+    {},
+    { cookie, origin: "https://attacker.example" },
+  );
+
+  assert.equal(response.status, 403);
+  assert.ok(server.service.authenticate(token));
 });
 
 test("me requires a valid session and returns only the authenticated user", async (context) => {
@@ -336,6 +494,45 @@ test("login rotates a previous session instead of reusing its identifier", async
   assert.equal(currentSession.status, 200);
 });
 
+test("session rotation rolls back the new session when revocation fails", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "briefready-auth-rotation-"));
+  const databasePath = join(directory, "briefready.sqlite");
+  const server = await startAuthServer({}, databasePath);
+  context.after(async () => {
+    await server.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const signupResponse = await postJson(server.baseUrl, "signup", credentials());
+  const previous = getCookie(signupResponse);
+  const database = new DatabaseSync(databasePath);
+  database.exec(`
+    CREATE TRIGGER reject_session_revocation
+    BEFORE UPDATE OF revoked_at ON sessions
+    WHEN NEW.revoked_at IS NOT NULL
+    BEGIN
+      SELECT RAISE(ABORT, 'forced session revocation failure');
+    END;
+  `);
+  database.close();
+
+  const failedRotation = await postJson(
+    server.baseUrl,
+    "login",
+    credentials(),
+    { cookie: previous.cookie },
+  );
+  assert.equal(failedRotation.status, 500);
+  assert.ok(server.service.authenticate(previous.token));
+
+  const readDatabase = new DatabaseSync(databasePath, { readOnly: true });
+  const sessionCount = readDatabase
+    .prepare("SELECT COUNT(*) AS count FROM sessions")
+    .get().count;
+  readDatabase.close();
+  assert.equal(sessionCount, 1, "failed rotation must not leave an orphan session");
+});
+
 test("production cookies include Secure and logout clears with matching flags", async (context) => {
   const server = await startAuthServer({ secureCookies: true });
   context.after(() => server.close());
@@ -404,7 +601,10 @@ test("default password hasher creates and verifies an Argon2id hash", async (con
   const storedUser = server.repository.getUserByEmail("person@example.test");
   assert.ok(storedUser);
   assert.notEqual(storedUser.passwordHash, password);
-  assert.equal(storedUser.passwordHash.startsWith("$argon2id$"), true);
+  assert.match(
+    storedUser.passwordHash,
+    /^\$argon2id\$v=19\$m=65536,t=3,p=1\$/,
+  );
 
   const loginResponse = await postJson(
     server.baseUrl,
@@ -412,4 +612,257 @@ test("default password hasher creates and verifies an Argon2id hash", async (con
     credentials(),
   );
   assert.equal(loginResponse.status, 200);
+
+  const incorrectPassword = await postJson(
+    server.baseUrl,
+    "login",
+    credentials("person@example.test", "not the account password"),
+  );
+  assert.equal(incorrectPassword.status, 401);
+});
+
+test("legacy Argon2id hashes are upgraded on login without invalidating existing sessions", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "briefready-legacy-password-"));
+  const databasePath = join(directory, "briefready.sqlite");
+  const legacyPassword = "correct horse battery staple";
+  const legacyHash = await argon2.hash(legacyPassword, {
+    type: argon2.argon2id,
+    memoryCost: 8_192,
+    timeCost: 1,
+    parallelism: 1,
+  });
+  const existingSessionToken = randomBytes(32).toString("hex");
+  const existingSessionHash = createHash("sha256")
+    .update(existingSessionToken)
+    .digest("hex");
+  const seedRepository = new AuthRepository(databasePath);
+  const user = seedRepository.createUser(
+    "legacy-user",
+    "legacy@example.test",
+    legacyHash,
+    "2026-01-01T00:00:00.000Z",
+  );
+  assert.ok(user);
+  seedRepository.createSession(
+    existingSessionHash,
+    user.id,
+    "2026-01-01T00:00:00.000Z",
+    "2099-01-01T00:00:00.000Z",
+  );
+  seedRepository.close();
+
+  const server = await startAuthServer(
+    { useRealPasswordHasher: true },
+    databasePath,
+  );
+  context.after(async () => {
+    await server.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const response = await postJson(
+    server.baseUrl,
+    "login",
+    credentials("legacy@example.test", legacyPassword),
+  );
+  assert.equal(response.status, 200);
+  const updatedUser = server.repository.getUserByEmail("legacy@example.test");
+  assert.ok(updatedUser);
+  assert.equal(updatedUser.id, "legacy-user");
+  assert.notEqual(updatedUser.passwordHash, legacyHash);
+  assert.match(updatedUser.passwordHash, /^\$argon2id\$v=19\$m=65536,t=3,p=1\$/);
+  assert.equal(await argon2.verify(updatedUser.passwordHash, legacyPassword), true);
+  assert.ok(server.service.authenticate(existingSessionToken));
+});
+
+test("login preserves the existing account and its active session", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+
+  const signupResponse = await postJson(server.baseUrl, "signup", credentials());
+  const existingSession = getCookie(signupResponse);
+  const accountBefore = server.repository.getUserByEmail("person@example.test");
+  assert.ok(accountBefore);
+
+  const loginResponse = await postJson(server.baseUrl, "login", credentials());
+  assert.equal(loginResponse.status, 200);
+
+  const accountAfter = server.repository.getUserByEmail("person@example.test");
+  assert.ok(accountAfter);
+  assert.equal(accountAfter.id, accountBefore.id);
+  assert.equal(accountAfter.email, accountBefore.email);
+  assert.ok(server.service.authenticate(existingSession.token));
+});
+
+test("authentication response bodies never expose password hashes or session tokens", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+
+  const signupResponse = await postJson(server.baseUrl, "signup", credentials());
+  const signupBody = await signupResponse.text();
+  const signupSession = getCookie(signupResponse);
+  const storedUser = server.repository.getUserByEmail("person@example.test");
+  assert.ok(storedUser);
+
+  const loginResponse = await postJson(server.baseUrl, "login", credentials());
+  const loginBody = await loginResponse.text();
+  const loginSession = getCookie(loginResponse);
+
+  const meResponse = await fetch(`${server.baseUrl}/api/v1/auth/me`, {
+    headers: { cookie: loginSession.cookie, origin: testOrigin },
+  });
+  const meBody = await meResponse.text();
+
+  for (const body of [signupBody, loginBody, meBody]) {
+    assert.equal(body.includes(storedUser.passwordHash), false);
+    assert.equal(body.includes(signupSession.token), false);
+    assert.equal(body.includes(loginSession.token), false);
+  }
+  assert.equal(JSON.parse(meBody).user.email, "person@example.test");
+});
+
+test("authentication changes preserve existing analysis, review, invitation, and clarification data", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "briefready-auth-data-preservation-"));
+  const databasePath = join(directory, "briefready.sqlite");
+  const server = await startAuthServer({}, databasePath);
+  context.after(async () => {
+    await server.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const signupResponse = await postJson(server.baseUrl, "signup", credentials());
+  const { cookie } = getCookie(signupResponse);
+  const owner = server.repository.getUserByEmail("person@example.test");
+  assert.ok(owner);
+
+  const database = new DatabaseSync(databasePath);
+  database.exec("PRAGMA foreign_keys = ON");
+  database
+    .prepare(
+      "INSERT INTO analyses (id, input_text, extraction_json, created_at, user_id) VALUES (?, ?, ?, ?, ?)",
+    )
+    .run(
+      "preserved-analysis",
+      "The client requests a bakery website.",
+      '{"candidates":[]}',
+      "2026-01-01T00:00:00.000Z",
+      owner.id,
+    );
+  database
+    .prepare(
+      "INSERT INTO analysis_review_items (analysis_id, temporary_id, status, edited_description) VALUES (?, ?, ?, ?)",
+    )
+    .run("preserved-analysis", "candidate-1", "accepted", "Edited requirement");
+  database
+    .prepare(
+      `INSERT INTO analysis_review_events
+        (id, analysis_id, candidate_temporary_id, actor_user_id, occurred_at,
+         event_type, before_status, after_status, before_description, after_description)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      "preserved-review-event",
+      "preserved-analysis",
+      "candidate-1",
+      owner.id,
+      "2026-01-02T00:00:00.000Z",
+      "status_changed",
+      "pending",
+      "accepted",
+      null,
+      null,
+    );
+  database
+    .prepare(
+      `INSERT INTO analysis_client_invitations
+        (id, analysis_id, created_by_user_id, token_hash, invited_email,
+         expires_at, revoked_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      "preserved-invitation",
+      "preserved-analysis",
+      owner.id,
+      "a".repeat(64),
+      "client@example.test",
+      "2099-01-01T00:00:00.000Z",
+      null,
+      "2026-01-01T00:00:00.000Z",
+    );
+  database
+    .prepare(
+      `INSERT INTO analysis_clarification_responses
+        (id, analysis_id, invitation_id, clarification_id, answer_text, status,
+         owner_note, submitted_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      "preserved-response",
+      "preserved-analysis",
+      "preserved-invitation",
+      "clar-1",
+      "The launch is planned for May.",
+      "reviewed",
+      "Thanks for clarifying.",
+      "2026-01-03T00:00:00.000Z",
+      "2026-01-04T00:00:00.000Z",
+    );
+  database
+    .prepare(
+      `INSERT INTO analysis_clarification_response_events
+        (id, response_id, actor_user_id, event_type, before_status,
+         after_status, note, occurred_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      "preserved-response-event",
+      "preserved-response",
+      owner.id,
+      "reviewed",
+      "submitted",
+      "reviewed",
+      "Thanks for clarifying.",
+      "2026-01-04T00:00:00.000Z",
+    );
+
+  const preservedTables = [
+    "analyses",
+    "analysis_review_items",
+    "analysis_review_events",
+    "analysis_client_invitations",
+    "analysis_clarification_responses",
+    "analysis_clarification_response_events",
+  ];
+  const snapshot = () =>
+    Object.fromEntries(
+      preservedTables.map((table) => [
+        table,
+        database
+          .prepare(`SELECT * FROM ${table} ORDER BY rowid`)
+          .all(),
+      ]),
+    );
+  const before = snapshot();
+  database.close();
+
+  const loginResponse = await postJson(server.baseUrl, "login", credentials());
+  assert.equal(loginResponse.status, 200);
+  const logoutResponse = await postJson(
+    server.baseUrl,
+    "logout",
+    {},
+    { cookie },
+  );
+  assert.equal(logoutResponse.status, 204);
+
+  const verifyDatabase = new DatabaseSync(databasePath, { readOnly: true });
+  const after = Object.fromEntries(
+    preservedTables.map((table) => [
+      table,
+      verifyDatabase.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all(),
+    ]),
+  );
+  verifyDatabase.close();
+  assert.deepEqual(after, before);
+  assert.equal(server.repository.getUserByEmail("person@example.test").id, owner.id);
 });

@@ -51,6 +51,7 @@ export class AuthRepository {
     this.database = new DatabaseSync(resolvedPath);
     try {
       migrateDatabase(this.database);
+      this.cleanupInactiveSessions(new Date().toISOString());
     } catch (error) {
       this.database.close();
       throw error;
@@ -120,6 +121,55 @@ export class AuthRepository {
       .run(sessionTokenHash, userId, expiresAt, createdAt);
   }
 
+  createSessionAndRevokePrevious(
+    sessionTokenHash: string,
+    userId: string,
+    createdAt: string,
+    expiresAt: string,
+    previousSessionTokenHash?: string,
+  ): void {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      this.database
+        .prepare(
+          `INSERT INTO sessions
+            (session_token_hash, user_id, expires_at, created_at, revoked_at)
+           VALUES (?, ?, ?, ?, NULL)`,
+        )
+        .run(sessionTokenHash, userId, expiresAt, createdAt);
+
+      if (previousSessionTokenHash) {
+        this.database
+          .prepare(
+            `UPDATE sessions
+             SET revoked_at = ?
+             WHERE session_token_hash = ? AND revoked_at IS NULL`,
+          )
+          .run(createdAt, previousSessionTokenHash);
+      }
+
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  updatePasswordHash(
+    userId: string,
+    expectedPasswordHash: string,
+    updatedPasswordHash: string,
+    updatedAt: string,
+  ): void {
+    this.database
+      .prepare(
+        `UPDATE users
+         SET password_hash = ?, updated_at = ?
+         WHERE id = ? AND password_hash = ?`,
+      )
+      .run(updatedPasswordHash, updatedAt, userId, expectedPasswordHash);
+  }
+
   getActiveSessionUser(
     sessionTokenHash: string,
     now: string,
@@ -156,6 +206,17 @@ export class AuthRepository {
          WHERE session_token_hash = ? AND revoked_at IS NULL`,
       )
       .run(revokedAt, sessionTokenHash);
+  }
+
+  cleanupInactiveSessions(now: string): number {
+    const result = this.database
+      .prepare(
+        `DELETE FROM sessions
+         WHERE revoked_at IS NOT NULL
+            OR julianday(expires_at) <= julianday(?)`,
+      )
+      .run(now);
+    return Number(result.changes);
   }
 
   close(): void {

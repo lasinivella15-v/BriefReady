@@ -5,6 +5,12 @@ import type { AuthenticatedUser } from "../types/auth.types.js";
 import { ApiError } from "../utils/api-error.js";
 
 const sessionLifetimeMs = 7 * 24 * 60 * 60 * 1_000;
+const argon2idOptions = {
+  type: argon2.argon2id,
+  memoryCost: 65_536,
+  timeCost: 3,
+  parallelism: 1,
+} as const;
 
 export interface PasswordHasher {
   hash(password: string): Promise<string>;
@@ -23,13 +29,7 @@ export interface AuthSessionResult {
 }
 
 const argon2idHasher: PasswordHasher = {
-  hash: (password) =>
-    argon2.hash(password, {
-      type: argon2.argon2id,
-      memoryCost: 65_536,
-      timeCost: 3,
-      parallelism: 1,
-    }),
+  hash: (password) => argon2.hash(password, argon2idOptions),
   verify: (passwordHash, password) => argon2.verify(passwordHash, password),
 };
 
@@ -97,6 +97,22 @@ export class AuthService {
       throw this.invalidCredentialsError();
     }
 
+    if (
+      argon2.needsRehash(storedUser.passwordHash, {
+        memoryCost: argon2idOptions.memoryCost,
+        timeCost: argon2idOptions.timeCost,
+        parallelism: argon2idOptions.parallelism,
+      })
+    ) {
+      const upgradedHash = await this.passwordHasher.hash(password);
+      this.authRepository.updatePasswordHash(
+        storedUser.id,
+        storedUser.passwordHash,
+        upgradedHash,
+        this.now().toISOString(),
+      );
+    }
+
     const user = {
       id: storedUser.id,
       email: storedUser.email,
@@ -132,16 +148,17 @@ export class AuthService {
     const expiresAt = new Date(
       createdAt.getTime() + sessionLifetimeMs,
     ).toISOString();
-    this.authRepository.createSession(
+    const previousSessionTokenHash =
+      previousSessionToken && /^[a-f0-9]{64}$/.test(previousSessionToken)
+        ? hashSessionToken(previousSessionToken)
+        : undefined;
+    this.authRepository.createSessionAndRevokePrevious(
       hashSessionToken(sessionToken),
       user.id,
       createdAt.toISOString(),
       expiresAt,
+      previousSessionTokenHash,
     );
-
-    if (previousSessionToken && /^[a-f0-9]{64}$/.test(previousSessionToken)) {
-      this.revokeSession(previousSessionToken);
-    }
 
     return { user, sessionToken };
   }

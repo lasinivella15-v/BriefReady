@@ -27,6 +27,7 @@ const testPasswordHasher = {
     return true;
   },
 };
+const testOrigin = "https://briefready.test";
 
 function createCandidate(inputText, sourceQuotation, temporaryId) {
   const startPosition = inputText.indexOf(sourceQuotation);
@@ -73,7 +74,7 @@ async function startTestServer(
   app.use("/api", healthRouter);
   app.use(
     "/api/v1/auth",
-    createAuthRouter(authService, false),
+    createAuthRouter(authService, false, testOrigin),
   );
   app.use(
     "/api/v1/analyses",
@@ -120,7 +121,10 @@ async function startTestServer(
 async function createUserSession(server, email = "owner@example.test") {
   const response = await fetch(`${server.baseUrl}/api/v1/auth/signup`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      origin: testOrigin,
+    },
     body: JSON.stringify({
       email,
       password: "correct horse battery staple",

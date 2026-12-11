@@ -17,6 +17,7 @@ const analysisRepository = new AnalysisRepository(env.DATABASE_PATH);
 const authRepository = new AuthRepository(env.DATABASE_PATH);
 const authService = new AuthService(authRepository);
 
+app.set("trust proxy", 1);
 app.use(
   cors({
     origin: env.CLIENT_ORIGIN,
@@ -27,7 +28,7 @@ app.use(express.json({ limit: "100kb" }));
 app.use("/api", healthRouter);
 app.use(
   "/api/v1/auth",
-  createAuthRouter(authService, !isDevelopmentMode()),
+  createAuthRouter(authService, !isDevelopmentMode(), env.CLIENT_ORIGIN),
 );
 app.use(
   "/api/v1/analyses",

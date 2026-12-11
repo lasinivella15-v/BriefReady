@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import argon2 from "argon2";
 import { AnalysisRepository } from "../dist/repositories/analysis.repository.js";
+import { AuthRepository } from "../dist/repositories/auth.repository.js";
 import { migrateDatabase } from "../dist/repositories/database-migrations.js";
 
 function createCandidate(inputText) {
@@ -314,6 +316,82 @@ test("owner-scoped analysis queries do not return legacy or another user's recor
       ]),
       null,
     );
+  } finally {
+    repository?.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("inactive session cleanup deletes expired and revoked sessions but preserves active sessions", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "briefready-session-cleanup-"));
+  const databasePath = join(directory, "briefready.sqlite");
+  let repository;
+
+  try {
+    repository = new AuthRepository(databasePath);
+    const passwordHash = await argon2.hash("test-only-password", {
+      type: argon2.argon2id,
+      memoryCost: 8_192,
+      timeCost: 1,
+      parallelism: 1,
+    });
+    const user = repository.createUser(
+      "session-cleanup-user",
+      "session-cleanup@example.test",
+      passwordHash,
+      "2026-01-01T00:00:00.000Z",
+    );
+    assert.ok(user);
+
+    const expiredHash = "1".repeat(64);
+    const revokedHash = "2".repeat(64);
+    const activeHash = "3".repeat(64);
+    repository.createSession(
+      expiredHash,
+      user.id,
+      "2026-01-01T00:00:00.000Z",
+      "2026-02-01T00:00:00.000Z",
+    );
+    repository.createSession(
+      revokedHash,
+      user.id,
+      "2026-01-01T00:00:00.000Z",
+      "2027-01-01T00:00:00.000Z",
+    );
+    repository.createSession(
+      activeHash,
+      user.id,
+      "2026-12-01T00:00:00.000Z",
+      "2027-01-01T00:00:00.000Z",
+    );
+    repository.revokeSession(revokedHash, "2026-12-10T00:00:00.000Z");
+
+    const removed = repository.cleanupInactiveSessions(
+      "2026-12-11T00:00:00.000Z",
+    );
+
+    assert.equal(removed, 2);
+    assert.equal(
+      repository.getActiveSessionUser(activeHash, "2026-12-11T00:00:00.000Z")
+        ?.id,
+      user.id,
+    );
+    assert.equal(
+      repository.getActiveSessionUser(expiredHash, "2026-12-11T00:00:00.000Z"),
+      null,
+    );
+    assert.equal(
+      repository.getActiveSessionUser(revokedHash, "2026-12-11T00:00:00.000Z"),
+      null,
+    );
+
+    const database = new DatabaseSync(databasePath, { readOnly: true });
+    const remaining = database
+      .prepare("SELECT session_token_hash FROM sessions")
+      .all()
+      .map((row) => row.session_token_hash);
+    database.close();
+    assert.deepEqual(remaining, [activeHash]);
   } finally {
     repository?.close();
     rmSync(directory, { recursive: true, force: true });
