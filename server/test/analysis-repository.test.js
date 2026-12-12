@@ -4,7 +4,110 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { AnalysisRepository } from "../dist/repositories/analysis.repository.js";
+import {
+  AnalysisRepository,
+  InvalidRiskFindingHistoryQueryError,
+  StaleRiskFindingReviewError,
+} from "../dist/repositories/analysis.repository.js";
+
+function createRiskBackedExtraction(inputText, riskId = "risk-reports") {
+  const sourceReference = {
+    quotation: inputText,
+    startPosition: 0,
+    endPosition: inputText.length,
+  };
+  return {
+    candidates: [
+      {
+        temporaryId: "candidate-export",
+        description: inputText,
+        category: "Functional Requirement",
+        statementNature: "Explicit Statement",
+        sourceQuotation: inputText,
+        startPosition: 0,
+        endPosition: inputText.length,
+        explanation: "The request explicitly describes report export.",
+        unresolvedDetails: [],
+        ambiguityForReview: null,
+        requiresHumanReview: false,
+        sourceReferenceCheck: {
+          quotation: "exact_match",
+          positions: "matches_quote",
+        },
+      },
+    ],
+    analysisOutput: {
+      version: 1,
+      projectBrief: {
+        objective: {
+          text: inputText,
+          statementNature: "fact",
+          sourceReferences: [sourceReference],
+          requiresHumanReview: false,
+        },
+        scope: null,
+        targetUsers: [],
+        keyCapabilities: [],
+        constraints: [],
+      },
+      requirements: [
+        {
+          id: "requirement-export",
+          candidateTemporaryId: "candidate-export",
+          description: inputText,
+          category: "Functional",
+          statementNature: "fact",
+          sourceReferences: [sourceReference],
+          requiresHumanReview: false,
+        },
+      ],
+      deliverables: [],
+      clarifications: [],
+    },
+    qualityReview: {
+      version: 1,
+      findings: [],
+      risks: [
+        {
+          id: riskId,
+          title: "Exported records need access controls",
+          explanation:
+            "The request describes exporting confidential customer records, which could expose sensitive information.",
+          sourceReferences: [sourceReference],
+          suggestedMitigations: [
+            "Limit export access to authorized roles.",
+          ],
+          origin: "ai_generated",
+          requiresHumanReview: true,
+        },
+      ],
+    },
+  };
+}
+
+function createRiskRepository(userIds) {
+  const directory = mkdtempSync(join(tmpdir(), "briefready-risk-review-"));
+  const databasePath = join(directory, "briefready.sqlite");
+  const repository = new AnalysisRepository(databasePath);
+  const database = new DatabaseSync(databasePath);
+
+  for (const userId of userIds) {
+    database
+      .prepare(
+        "INSERT INTO users (id, email, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        userId,
+        `${userId}@example.test`,
+        "$argon2id$v=19$m=65536,t=3,p=4$test-salt$test-hash",
+        "2026-01-01T00:00:00.000Z",
+        "2026-01-01T00:00:00.000Z",
+      );
+  }
+  database.close();
+
+  return { repository, directory, databasePath };
+}
 
 test("analysis and review data survive reopening the SQLite database", () => {
   const directory = mkdtempSync(join(tmpdir(), "briefready-analysis-"));
@@ -78,8 +181,10 @@ test("versioned analysis output roundtrips without changing candidate review sta
   try {
     repository = new AnalysisRepository(databasePath);
     const inputText =
-      "Customers can view bakery products. Staff can export reports.";
+      "Customers can view bakery products. Staff can export reports containing confidential customer records.";
     const sourceQuotation = "Customers can view bakery products.";
+    const exportRiskQuotation =
+      "Staff can export reports containing confidential customer records.";
     const extraction = {
       candidates: [
         {
@@ -164,11 +269,11 @@ test("versioned analysis output roundtrips without changing candidate review sta
               "The request also says staff can export reports, but no classified requirement appears to cover it.",
             sourceReferences: [
               {
-                quotation: "Staff can export reports.",
-                startPosition: inputText.indexOf("Staff can export reports."),
+                quotation: exportRiskQuotation,
+                startPosition: inputText.indexOf(exportRiskQuotation),
                 endPosition:
-                  inputText.indexOf("Staff can export reports.") +
-                  "Staff can export reports.".length,
+                  inputText.indexOf(exportRiskQuotation) +
+                  exportRiskQuotation.length,
               },
             ],
             relatedCandidateTemporaryIds: [],
@@ -176,6 +281,28 @@ test("versioned analysis output roundtrips without changing candidate review sta
             relatedDeliverableIds: [],
             relatedClarificationIds: [],
             relatedSections: ["requirements"],
+            requiresHumanReview: true,
+          },
+        ],
+        risks: [
+          {
+            id: "risk-report-access",
+            title: "Report export may need access controls",
+            explanation:
+              "The request includes exporting confidential customer records, which could expose sensitive information if exports are mishandled.",
+            sourceReferences: [
+              {
+                quotation: exportRiskQuotation,
+                startPosition: inputText.indexOf(exportRiskQuotation),
+                endPosition:
+                  inputText.indexOf(exportRiskQuotation) +
+                  exportRiskQuotation.length,
+              },
+            ],
+            suggestedMitigations: [
+              "Restrict export access to authorized roles and review exported-file protections.",
+            ],
+            origin: "ai_generated",
             requiresHumanReview: true,
           },
         ],
@@ -220,6 +347,10 @@ test("versioned analysis output roundtrips without changing candidate review sta
     );
     assert.deepEqual(restored.extraction.analysisOutput, extraction.analysisOutput);
     assert.deepEqual(restored.extraction.qualityReview, extraction.qualityReview);
+    assert.equal(
+      restored.extraction.qualityReview.risks[0].origin,
+      "ai_generated",
+    );
     assert.deepEqual(restored.reviewItems, [
       {
         temporaryId: "candidate-stable-1",
@@ -541,5 +672,456 @@ test("legacy candidate-only analyses remain readable and have no checklist items
     );
   } finally {
     repository.close();
+  }
+});
+
+test("risk decisions preserve notes and append ordered paginated actor history", () => {
+  const { repository, directory } = createRiskRepository(["risk-owner"]);
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+
+  try {
+    const analysis = repository.saveAnalysis(
+      inputText,
+      createRiskBackedExtraction(inputText),
+      "risk-owner",
+    );
+
+    assert.equal(
+      repository.getRiskFindingDecisionForUser(
+        analysis.id,
+        "risk-reports",
+        "risk-owner",
+      ),
+      null,
+    );
+
+    const created = repository.upsertRiskFindingDecisionForUser(
+      analysis.id,
+      "risk-reports",
+      "risk-owner",
+      "accepted",
+      "Initial review note.",
+    );
+    assert.ok(created);
+    assert.equal(created.decision.status, "accepted");
+    assert.equal(created.decision.ownerNote, "Initial review note.");
+    assert.equal(created.decision.updatedByUserId, "risk-owner");
+    assert.equal("findingFingerprint" in created.decision, false);
+    assert.equal(created.event.actorUserId, "risk-owner");
+    assert.equal(created.event.beforeStatus, null);
+    assert.equal(created.event.afterStatus, "accepted");
+    assert.equal(created.event.beforeOwnerNote, null);
+    assert.equal(created.event.afterOwnerNote, "Initial review note.");
+    assert.equal(Number.isNaN(Date.parse(created.event.occurredAt)), false);
+
+    const statusUpdate = repository.upsertRiskFindingDecisionForUser(
+      analysis.id,
+      "risk-reports",
+      "risk-owner",
+      "rejected",
+    );
+    assert.equal(statusUpdate.decision.ownerNote, "Initial review note.");
+    assert.equal(statusUpdate.event.beforeStatus, "accepted");
+    assert.equal(statusUpdate.event.afterStatus, "rejected");
+    assert.equal(
+      statusUpdate.event.beforeOwnerNote,
+      statusUpdate.event.afterOwnerNote,
+    );
+
+    const noteUpdate = repository.upsertRiskFindingDecisionForUser(
+      analysis.id,
+      "risk-reports",
+      "risk-owner",
+      "rejected",
+      "Updated review note.",
+    );
+    assert.equal(noteUpdate.event.beforeStatus, "rejected");
+    assert.equal(noteUpdate.event.afterStatus, "rejected");
+    assert.equal(noteUpdate.event.beforeOwnerNote, "Initial review note.");
+    assert.equal(noteUpdate.event.afterOwnerNote, "Updated review note.");
+
+    const noteCleared = repository.upsertRiskFindingDecisionForUser(
+      analysis.id,
+      "risk-reports",
+      "risk-owner",
+      "needs_clarification",
+      null,
+    );
+    assert.equal(noteCleared.decision.ownerNote, null);
+    assert.equal(noteCleared.event.beforeOwnerNote, "Updated review note.");
+    assert.equal(noteCleared.event.afterOwnerNote, null);
+
+    const noOp = repository.upsertRiskFindingDecisionForUser(
+      analysis.id,
+      "risk-reports",
+      "risk-owner",
+      "needs_clarification",
+      null,
+    );
+    assert.equal(noOp.event, null);
+    assert.equal(noOp.decision.updatedAt, noteCleared.decision.updatedAt);
+
+    const latestPage = repository.getRiskFindingDecisionHistoryForUser(
+      analysis.id,
+      "risk-reports",
+      "risk-owner",
+      2,
+    );
+    assert.ok(latestPage);
+    assert.equal(latestPage.events.length, 2);
+    assert.equal(latestPage.pagination.hasMore, true);
+    assert.ok(latestPage.pagination.nextCursor);
+    assert.deepEqual(
+      latestPage.events.map((event) => event.afterStatus),
+      ["needs_clarification", "rejected"],
+    );
+    assert.ok(
+      latestPage.events.every(
+        (event) => event.actorUserId === "risk-owner",
+      ),
+    );
+    assert.ok(
+      latestPage.events.every(
+        (event) => !Number.isNaN(Date.parse(event.occurredAt)),
+      ),
+    );
+    for (let index = 1; index < latestPage.events.length; index += 1) {
+      const previous = latestPage.events[index - 1];
+      const current = latestPage.events[index];
+      assert.ok(
+        previous.occurredAt > current.occurredAt ||
+          (previous.occurredAt === current.occurredAt &&
+            previous.id > current.id),
+      );
+    }
+
+    const earlierPage = repository.getRiskFindingDecisionHistoryForUser(
+      analysis.id,
+      "risk-reports",
+      "risk-owner",
+      2,
+      latestPage.pagination.nextCursor,
+    );
+    assert.ok(earlierPage);
+    assert.equal(earlierPage.pagination.hasMore, false);
+    assert.equal(earlierPage.pagination.nextCursor, null);
+    assert.deepEqual(
+      earlierPage.events.map((event) => event.afterStatus),
+      ["rejected", "accepted"],
+    );
+    assert.throws(
+      () =>
+        repository.getRiskFindingDecisionHistoryForUser(
+          analysis.id,
+          "risk-reports",
+          "risk-owner",
+          101,
+        ),
+      InvalidRiskFindingHistoryQueryError,
+    );
+    assert.throws(
+      () =>
+        repository.getRiskFindingDecisionHistoryForUser(
+          analysis.id,
+          "risk-reports",
+          "risk-owner",
+          10,
+          "invalid-cursor",
+        ),
+      InvalidRiskFindingHistoryQueryError,
+    );
+
+    assert.deepEqual(
+      repository.getRiskFindingDecisionForUser(
+        analysis.id,
+        "risk-reports",
+        "risk-owner",
+      ),
+      noteCleared.decision,
+    );
+  } finally {
+    repository.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("risk decision operations safely handle missing, unowned, and legacy findings", () => {
+  const { repository, directory } = createRiskRepository([
+    "risk-owner",
+    "other-owner",
+  ]);
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+
+  try {
+    const ownedAnalysis = repository.saveAnalysis(
+      inputText,
+      createRiskBackedExtraction(inputText),
+      "risk-owner",
+    );
+    const legacyAnalysis = repository.saveAnalysis(
+      inputText,
+      { candidates: createRiskBackedExtraction(inputText).candidates },
+      "risk-owner",
+    );
+
+    assert.equal(
+      repository.getRiskFindingDecisionForUser(
+        "missing-analysis",
+        "risk-reports",
+        "risk-owner",
+      ),
+      null,
+    );
+    assert.equal(
+      repository.upsertRiskFindingDecisionForUser(
+        "missing-analysis",
+        "risk-reports",
+        "risk-owner",
+        "accepted",
+      ),
+      null,
+    );
+    assert.equal(
+      repository.getRiskFindingDecisionHistoryForUser(
+        "missing-analysis",
+        "risk-reports",
+        "risk-owner",
+      ),
+      null,
+    );
+
+    assert.equal(
+      repository.getRiskFindingDecisionForUser(
+        ownedAnalysis.id,
+        "missing-risk",
+        "risk-owner",
+      ),
+      null,
+    );
+    assert.equal(
+      repository.upsertRiskFindingDecisionForUser(
+        ownedAnalysis.id,
+        "missing-risk",
+        "risk-owner",
+        "accepted",
+      ),
+      null,
+    );
+    assert.equal(
+      repository.getRiskFindingDecisionHistoryForUser(
+        ownedAnalysis.id,
+        "missing-risk",
+        "risk-owner",
+      ),
+      null,
+    );
+
+    assert.equal(
+      repository.getRiskFindingDecisionForUser(
+        ownedAnalysis.id,
+        "risk-reports",
+        "other-owner",
+      ),
+      null,
+    );
+    assert.equal(
+      repository.upsertRiskFindingDecisionForUser(
+        ownedAnalysis.id,
+        "risk-reports",
+        "other-owner",
+        "accepted",
+      ),
+      null,
+    );
+    assert.equal(
+      repository.getRiskFindingDecisionHistoryForUser(
+        ownedAnalysis.id,
+        "risk-reports",
+        "other-owner",
+      ),
+      null,
+    );
+
+    assert.equal(
+      repository.getRiskFindingDecisionForUser(
+        legacyAnalysis.id,
+        "risk-reports",
+        "risk-owner",
+      ),
+      null,
+    );
+    assert.equal(
+      repository.upsertRiskFindingDecisionForUser(
+        legacyAnalysis.id,
+        "risk-reports",
+        "risk-owner",
+        "accepted",
+      ),
+      null,
+    );
+    assert.equal(
+      repository.getRiskFindingDecisionHistoryForUser(
+        legacyAnalysis.id,
+        "risk-reports",
+        "risk-owner",
+      ),
+      null,
+    );
+  } finally {
+    repository.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("risk decision and history writes roll back together when event insertion fails", () => {
+  const { repository, directory, databasePath } = createRiskRepository([
+    "risk-owner",
+  ]);
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+
+  try {
+    const analysis = repository.saveAnalysis(
+      inputText,
+      createRiskBackedExtraction(inputText),
+      "risk-owner",
+    );
+    const initial = repository.upsertRiskFindingDecisionForUser(
+      analysis.id,
+      "risk-reports",
+      "risk-owner",
+      "accepted",
+      "Keep this note.",
+    );
+    const database = new DatabaseSync(databasePath);
+    database.exec(`
+      CREATE TRIGGER fail_risk_finding_event_insert
+        BEFORE INSERT ON analysis_risk_finding_review_events
+        WHEN NEW.after_status = 'rejected'
+      BEGIN
+        SELECT RAISE(ABORT, 'forced event insertion failure');
+      END;
+    `);
+    database.close();
+
+    assert.throws(
+      () =>
+        repository.upsertRiskFindingDecisionForUser(
+          analysis.id,
+          "risk-reports",
+          "risk-owner",
+          "rejected",
+          "This update must roll back.",
+        ),
+      /forced event insertion failure/,
+    );
+    assert.deepEqual(
+      repository.getRiskFindingDecisionForUser(
+        analysis.id,
+        "risk-reports",
+        "risk-owner",
+      ),
+      initial.decision,
+    );
+    const history = repository.getRiskFindingDecisionHistoryForUser(
+      analysis.id,
+      "risk-reports",
+      "risk-owner",
+    );
+    assert.equal(history.events.length, 1);
+    assert.equal(history.events[0].afterStatus, "accepted");
+    assert.equal(history.events[0].afterOwnerNote, "Keep this note.");
+  } finally {
+    repository.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("risk reviews reject stale finding IDs and mismatched event fingerprints", () => {
+  const { repository, directory, databasePath } = createRiskRepository([
+    "risk-owner",
+  ]);
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+
+  try {
+    const extraction = createRiskBackedExtraction(inputText);
+    const analysis = repository.saveAnalysis(
+      inputText,
+      extraction,
+      "risk-owner",
+    );
+    repository.upsertRiskFindingDecisionForUser(
+      analysis.id,
+      "risk-reports",
+      "risk-owner",
+      "accepted",
+    );
+
+    const database = new DatabaseSync(databasePath);
+    database
+      .prepare(
+        `INSERT INTO analysis_risk_finding_review_events
+           (id, analysis_id, risk_finding_id, finding_fingerprint,
+            actor_user_id, occurred_at, before_status, after_status,
+            before_owner_note, after_owner_note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        "mismatched-event",
+        analysis.id,
+        "risk-reports",
+        "f".repeat(64),
+        "risk-owner",
+        "2026-01-03T00:00:00.000Z",
+        "accepted",
+        "rejected",
+        null,
+        null,
+      );
+    database.close();
+
+    assert.throws(
+      () =>
+        repository.getRiskFindingDecisionHistoryForUser(
+          analysis.id,
+          "risk-reports",
+          "risk-owner",
+        ),
+      StaleRiskFindingReviewError,
+    );
+
+    extraction.qualityReview.risks[0].explanation =
+      "The reused risk ID now describes a different finding.";
+    const updateDatabase = new DatabaseSync(databasePath);
+    updateDatabase
+      .prepare("UPDATE analyses SET extraction_json = ? WHERE id = ?")
+      .run(JSON.stringify(extraction), analysis.id);
+    updateDatabase.close();
+
+    assert.throws(
+      () =>
+        repository.getRiskFindingDecisionForUser(
+          analysis.id,
+          "risk-reports",
+          "risk-owner",
+        ),
+      StaleRiskFindingReviewError,
+    );
+    assert.throws(
+      () =>
+        repository.upsertRiskFindingDecisionForUser(
+          analysis.id,
+          "risk-reports",
+          "risk-owner",
+          "rejected",
+        ),
+      StaleRiskFindingReviewError,
+    );
+  } finally {
+    repository.close();
+    rmSync(directory, { recursive: true, force: true });
   }
 });

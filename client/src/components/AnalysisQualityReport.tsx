@@ -3,8 +3,10 @@ import type { AnalysisOutputV1 } from "../types/analysisOutput";
 import type {
   AnalysisQualityReviewV1,
   QualityFindingV1,
+  RiskFindingV1,
 } from "../types/qualityReview";
 import CopyTextButton from "./CopyTextButton";
+import RiskFindingReviewControls from "./RiskFindingReviewControls";
 import { formatAnalysisQualityReview } from "../utils/analysisExport";
 
 const findingLabels: Record<QualityFindingV1["kind"], string> = {
@@ -22,6 +24,35 @@ const sectionLabels: Record<
   requirements: "Classified Requirements",
   deliverables: "Deliverables",
 };
+
+function SourceEvidence({
+  references,
+}: {
+  references: QualityFindingV1["sourceReferences"];
+}) {
+  return (
+    <div className="br-output-evidence">
+      <p className="br-output-evidence-label">Original request evidence</p>
+      <ul className="space-y-2">
+        {references.map((reference, index) => (
+          <li
+            key={`${reference.startPosition}-${reference.endPosition}-${index}`}
+          >
+            <blockquote className="br-output-quote">
+              <span aria-hidden="true">“</span>
+              {reference.quotation}
+              <span aria-hidden="true">”</span>
+            </blockquote>
+            <p className="br-output-evidence-label">
+              Source span {reference.startPosition}–{reference.endPosition}{" "}
+              (zero-based, end-exclusive)
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 function RelatedItems({
   finding,
@@ -142,26 +173,46 @@ function QualityFinding({
           candidates={candidates}
         />
         {finding.sourceReferences.length > 0 && (
-          <div className="br-output-evidence">
-            <p className="br-output-evidence-label">Original request evidence</p>
-            <ul className="space-y-2">
-              {finding.sourceReferences.map((reference, index) => (
-                <li
-                  key={`${reference.startPosition}-${reference.endPosition}-${index}`}
-                >
-                  <blockquote className="br-output-quote">
-                    <span aria-hidden="true">“</span>
-                    {reference.quotation}
-                    <span aria-hidden="true">”</span>
-                  </blockquote>
-                  <p className="br-output-evidence-label">
-                    Source span {reference.startPosition}–{reference.endPosition}
-                    (zero-based, end-exclusive)
-                  </p>
-                </li>
-              ))}
-            </ul>
-          </div>
+          <SourceEvidence references={finding.sourceReferences} />
+        )}
+      </article>
+    </li>
+  );
+}
+
+function RiskFinding({
+  risk,
+  analysisId,
+}: {
+  risk: RiskFindingV1;
+  analysisId?: string;
+}) {
+  return (
+    <li>
+      <article className="br-output-card br-output-risk-card">
+        <div className="br-output-card-meta">
+          <h4 className="br-output-card-label">{risk.title}</h4>
+          <span className="br-output-nature br-output-nature-interpretation">
+            AI-generated · Human review required
+          </span>
+        </div>
+        <p className="br-output-description">{risk.explanation}</p>
+        <div className="br-output-evidence">
+          <p className="br-output-evidence-label">Suggested mitigations</p>
+          <p>Suggestions only; not confirmed decisions.</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5">
+            {risk.suggestedMitigations.map((mitigation, index) => (
+              <li key={`${risk.id}-mitigation-${index}`}>{mitigation}</li>
+            ))}
+          </ul>
+        </div>
+        <SourceEvidence references={risk.sourceReferences} />
+        {analysisId && (
+          <RiskFindingReviewControls
+            analysisId={analysisId}
+            riskFindingId={risk.id}
+            riskTitle={risk.title}
+          />
         )}
       </article>
     </li>
@@ -172,11 +223,15 @@ export default function AnalysisQualityReport({
   qualityReview,
   output,
   candidates,
+  analysisId,
 }: {
   qualityReview: AnalysisQualityReviewV1 | undefined;
   output: AnalysisOutputV1 | undefined;
   candidates: CheckedRequirementCandidate[];
+  analysisId?: string;
 }) {
+  const risks = qualityReview?.risks ?? [];
+
   return (
     <section
       className="br-output-section br-quality-report"
@@ -192,7 +247,7 @@ export default function AnalysisQualityReport({
           </h3>
           <p className="br-output-section-description">
             These are AI suggestions, not client-confirmed facts. Review them
-            with the client. A report with no findings does not guarantee
+            with the client. A report with no flagged items does not guarantee
             completeness or the absence of conflicts.
           </p>
         </div>
@@ -211,7 +266,7 @@ export default function AnalysisQualityReport({
           A quality report is not available for this saved analysis. Existing
           analyses are not reanalyzed.
         </p>
-      ) : qualityReview.findings.length === 0 ? (
+      ) : qualityReview.findings.length === 0 && risks.length === 0 ? (
         <p className="br-output-empty">
           No potential issues were flagged. This does not guarantee that the
           analysis is complete or conflict-free.
@@ -224,6 +279,13 @@ export default function AnalysisQualityReport({
               finding={finding}
               output={output}
               candidates={candidates}
+            />
+          ))}
+          {risks.map((risk) => (
+            <RiskFinding
+              key={`risk-${risk.id}`}
+              risk={risk}
+              analysisId={analysisId}
             />
           ))}
         </ul>

@@ -6,6 +6,7 @@ import type {
 import type {
   AnalysisQualityReviewV1,
   QualityFindingV1,
+  RiskFindingV1,
 } from "../types/quality-review.types.js";
 import type { RequirementCandidate } from "../types/extraction.types.js";
 import { validateSourceReferences } from "./analysis-output.schema.js";
@@ -40,13 +41,40 @@ const qualityFindingSchema: z.ZodType<QualityFindingV1> = z
   })
   .strict();
 
+const riskFindingSchema: z.ZodType<RiskFindingV1> = z
+  .object({
+    id: z
+      .string()
+      .min(1)
+      .max(64)
+      .refine((id) => id.trim().length > 0),
+    title: z.string().trim().min(1).max(160),
+    explanation: z.string().trim().min(1).max(1_000),
+    sourceReferences: z.array(sourceEvidenceReferenceSchema).min(1).max(20),
+    suggestedMitigations: z
+      .array(z.string().trim().min(1).max(500))
+      .min(1)
+      .max(8),
+    origin: z.literal("ai_generated"),
+    requiresHumanReview: z.literal(true),
+  })
+  .strict();
+
+const analysisQualityReviewObjectSchema = z
+  .object({
+    version: z.literal(1),
+    findings: z.array(qualityFindingSchema).max(40),
+    risks: z.array(riskFindingSchema).max(40).optional(),
+  })
+  .strict();
+
 export const analysisQualityReviewV1Schema: z.ZodType<AnalysisQualityReviewV1> =
-  z
-    .object({
-      version: z.literal(1),
-      findings: z.array(qualityFindingSchema).max(40),
-    })
-    .strict();
+  analysisQualityReviewObjectSchema;
+
+export const generatedAnalysisQualityReviewV1Schema =
+  analysisQualityReviewObjectSchema.extend({
+    risks: z.array(riskFindingSchema).max(40),
+  });
 
 function addIssue(
   context: z.RefinementCtx,
@@ -176,6 +204,25 @@ export function createValidatedAnalysisQualityReviewSchema(
           "Cross-section findings must link to at least two sections and a related requirement or deliverable.",
         );
       }
+    });
+
+    (review.risks ?? []).forEach((risk, index) => {
+      const path = ["risks", index] as (string | number)[];
+      if (findingIds.has(risk.id) || outputIds.has(risk.id)) {
+        addIssue(
+          context,
+          [...path, "id"],
+          "Risk identifiers must be unique and separate from output identifiers.",
+        );
+      }
+      findingIds.add(risk.id);
+
+      validateSourceReferences(
+        risk.sourceReferences,
+        originalInputText,
+        context,
+        [...path, "sourceReferences"],
+      );
     });
   });
 }

@@ -30,6 +30,48 @@ export interface ReviewHistoryResponse {
   events: ReviewHistoryEvent[];
 }
 
+export type RiskFindingDecisionStatus =
+  | "accepted"
+  | "rejected"
+  | "needs_clarification";
+
+export interface RiskFindingDecision {
+  analysisId: string;
+  riskFindingId: string;
+  status: RiskFindingDecisionStatus;
+  ownerNote: string | null;
+  updatedByUserId: string;
+  updatedAt: string;
+}
+
+export interface RiskFindingDecisionEvent {
+  id: string;
+  analysisId: string;
+  riskFindingId: string;
+  actorUserId: string;
+  occurredAt: string;
+  beforeStatus: RiskFindingDecisionStatus | null;
+  afterStatus: RiskFindingDecisionStatus;
+  beforeOwnerNote: string | null;
+  afterOwnerNote: string | null;
+}
+
+export interface RiskFindingDecisionResponse {
+  decision: RiskFindingDecision;
+  event: RiskFindingDecisionEvent | null;
+}
+
+export interface RiskFindingDecisionHistoryResponse {
+  analysisId: string;
+  riskFindingId: string;
+  events: RiskFindingDecisionEvent[];
+  pagination: {
+    limit: number;
+    hasMore: boolean;
+    nextCursor: string | null;
+  };
+}
+
 export interface ClientInvitationSummary {
   id: string;
   invitedEmail: string | null;

@@ -21,6 +21,42 @@ import type {
 } from "../types/api.types.js";
 import type { RequirementExtraction } from "../types/extraction.types.js";
 import type { DeliverableChecklistState } from "../types/analysis-output.types.js";
+import type { RiskFindingV1 } from "../types/quality-review.types.js";
+import type {
+  RiskFindingDecision,
+  RiskFindingDecisionEvent,
+  RiskFindingDecisionHistoryResponse,
+  RiskFindingDecisionResponse,
+  RiskFindingDecisionStatus,
+} from "../types/risk-finding-review.types.js";
+
+interface RiskFindingHistoryCursor {
+  occurredAt: string;
+  id: string;
+}
+
+interface SavedRiskFinding {
+  finding: RiskFindingV1;
+  fingerprint: string;
+}
+
+export class StaleRiskFindingReviewError extends Error {
+  readonly code = "STALE_RISK_FINDING_REVIEW";
+
+  constructor() {
+    super("The risk finding no longer matches its saved review.");
+    this.name = "StaleRiskFindingReviewError";
+  }
+}
+
+export class InvalidRiskFindingHistoryQueryError extends Error {
+  readonly code = "INVALID_RISK_FINDING_HISTORY_QUERY";
+
+  constructor() {
+    super("Risk finding history query is invalid.");
+    this.name = "InvalidRiskFindingHistoryQueryError";
+  }
+}
 
 function isReviewStatus(value: string): value is PersistedReviewItem["status"] {
   return value === "pending" || value === "accepted" || value === "rejected";
@@ -63,8 +99,123 @@ function requireText(value: SQLOutputValue | undefined, field: string): string {
   return value;
 }
 
+function requireNullableText(
+  value: SQLOutputValue | undefined,
+  field: string,
+): string | null {
+  if (value !== null && typeof value !== "string") {
+    throw new Error(`Stored risk-finding review has an invalid ${field} value.`);
+  }
+
+  return value;
+}
+
 function nullableText(value: SQLOutputValue | undefined): string | null {
   return typeof value === "string" ? value : null;
+}
+
+function isRiskFindingDecisionStatus(
+  value: string,
+): value is RiskFindingDecisionStatus {
+  return (
+    value === "accepted" ||
+    value === "rejected" ||
+    value === "needs_clarification"
+  );
+}
+
+function assertRiskFindingId(riskFindingId: string): void {
+  if (
+    riskFindingId.length < 1 ||
+    riskFindingId.length > 64 ||
+    riskFindingId.trim().length === 0
+  ) {
+    throw new Error("Risk finding ID is invalid.");
+  }
+}
+
+function normalizeRiskFindingOwnerNote(
+  ownerNote: string | null | undefined,
+): string | null | undefined {
+  if (ownerNote === null || ownerNote === undefined) {
+    return ownerNote;
+  }
+
+  const normalized = ownerNote.trim();
+  if (normalized.length === 0 || normalized.length > 2000) {
+    throw new Error("Risk finding owner note is invalid.");
+  }
+
+  return normalized;
+}
+
+function fingerprintRiskFinding(finding: RiskFindingV1): string {
+  const canonicalFinding = {
+    id: finding.id,
+    title: finding.title,
+    explanation: finding.explanation,
+    sourceReferences: finding.sourceReferences.map((reference) => ({
+      quotation: reference.quotation,
+      startPosition: reference.startPosition,
+      endPosition: reference.endPosition,
+    })),
+    suggestedMitigations: [...finding.suggestedMitigations],
+    origin: finding.origin,
+    requiresHumanReview: finding.requiresHumanReview,
+  };
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalFinding))
+    .digest("hex");
+}
+
+function encodeRiskFindingHistoryCursor(
+  cursor: RiskFindingHistoryCursor,
+): string {
+  return Buffer.from(JSON.stringify(cursor)).toString("base64url");
+}
+
+function decodeRiskFindingHistoryCursor(
+  value: string,
+): RiskFindingHistoryCursor {
+  if (value.length > 512) {
+    throw new InvalidRiskFindingHistoryQueryError();
+  }
+
+  const bytes = Buffer.from(value, "base64url");
+  if (bytes.length === 0 || bytes.toString("base64url") !== value) {
+    throw new InvalidRiskFindingHistoryQueryError();
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    throw new InvalidRiskFindingHistoryQueryError();
+  }
+
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new InvalidRiskFindingHistoryQueryError();
+  }
+  const cursor = parsed as Record<string, unknown>;
+  if (
+    Object.keys(cursor).length !== 2 ||
+    typeof cursor.occurredAt !== "string" ||
+    typeof cursor.id !== "string" ||
+    cursor.id.length < 1 ||
+    cursor.id.length > 64
+  ) {
+    throw new InvalidRiskFindingHistoryQueryError();
+  }
+
+  const timestamp = Date.parse(cursor.occurredAt);
+  if (
+    !Number.isFinite(timestamp) ||
+    new Date(timestamp).toISOString() !== cursor.occurredAt
+  ) {
+    throw new InvalidRiskFindingHistoryQueryError();
+  }
+
+  return { occurredAt: cursor.occurredAt, id: cursor.id };
 }
 
 function isNotificationType(value: string): value is NotificationType {
@@ -851,6 +1002,331 @@ export class AnalysisRepository {
     };
   }
 
+  upsertRiskFindingDecisionForUser(
+    analysisId: string,
+    riskFindingId: string,
+    userId: string,
+    status: RiskFindingDecisionStatus,
+    ownerNote?: string | null,
+  ): RiskFindingDecisionResponse | null {
+    return this.writeRiskFindingDecisionForUser(
+      analysisId,
+      riskFindingId,
+      userId,
+      status,
+      ownerNote,
+    );
+  }
+
+  updateRiskFindingReviewNoteForUser(
+    analysisId: string,
+    riskFindingId: string,
+    userId: string,
+    ownerNote: string | null,
+  ): RiskFindingDecisionResponse | null {
+    return this.writeRiskFindingDecisionForUser(
+      analysisId,
+      riskFindingId,
+      userId,
+      undefined,
+      ownerNote,
+    );
+  }
+
+  private writeRiskFindingDecisionForUser(
+    analysisId: string,
+    riskFindingId: string,
+    userId: string,
+    status: RiskFindingDecisionStatus | undefined,
+    ownerNote?: string | null,
+  ): RiskFindingDecisionResponse | null {
+    assertRiskFindingId(riskFindingId);
+    if (status !== undefined && !isRiskFindingDecisionStatus(status)) {
+      throw new Error("Risk finding decision status is invalid.");
+    }
+    const normalizedNote = normalizeRiskFindingOwnerNote(ownerNote);
+
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const savedFinding = this.getOwnedRiskFinding(
+        analysisId,
+        riskFindingId,
+        userId,
+      );
+      if (!savedFinding) {
+        this.database.exec("COMMIT");
+        return null;
+      }
+
+      this.assertRiskFindingFingerprintIntegrity(
+        analysisId,
+        riskFindingId,
+        savedFinding.fingerprint,
+      );
+      const currentRow = this.database
+        .prepare(
+          `SELECT analysis_id, risk_finding_id, finding_fingerprint, status,
+                  owner_note, updated_by_user_id, updated_at
+           FROM analysis_risk_finding_reviews
+           WHERE analysis_id = ? AND risk_finding_id = ?`,
+        )
+        .get(analysisId, riskFindingId) as
+        | Record<string, SQLOutputValue>
+        | undefined;
+      const currentDecision = currentRow
+        ? this.toRiskFindingDecision(currentRow)
+        : null;
+      if (status === undefined && !currentDecision) {
+        this.database.exec("COMMIT");
+        return null;
+      }
+      const nextStatus = status ?? currentDecision?.status;
+      if (!nextStatus || !isRiskFindingDecisionStatus(nextStatus)) {
+        throw new Error("Risk finding decision status is invalid.");
+      }
+      const nextNote =
+        normalizedNote === undefined
+          ? currentDecision?.ownerNote ?? null
+          : normalizedNote;
+
+      if (
+        currentDecision &&
+        currentDecision.status === nextStatus &&
+        currentDecision.ownerNote === nextNote
+      ) {
+        this.database.exec("COMMIT");
+        return { decision: currentDecision, event: null };
+      }
+
+      const timestamp = new Date().toISOString();
+      const eventId = randomUUID();
+      if (currentDecision) {
+        const result = this.database
+          .prepare(
+            `UPDATE analysis_risk_finding_reviews
+             SET finding_fingerprint = ?, status = ?, owner_note = ?,
+                 updated_by_user_id = ?, updated_at = ?
+             WHERE analysis_id = ? AND risk_finding_id = ?`,
+          )
+          .run(
+            savedFinding.fingerprint,
+            nextStatus,
+            nextNote,
+            userId,
+            timestamp,
+            analysisId,
+            riskFindingId,
+          );
+        if (result.changes !== 1 && result.changes !== 1n) {
+          throw new Error("Risk finding decision could not be updated.");
+        }
+      } else {
+        this.database
+          .prepare(
+            `INSERT INTO analysis_risk_finding_reviews
+               (analysis_id, risk_finding_id, finding_fingerprint, status,
+                owner_note, updated_by_user_id, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            analysisId,
+            riskFindingId,
+            savedFinding.fingerprint,
+            nextStatus,
+            nextNote,
+            userId,
+            timestamp,
+          );
+      }
+
+      this.database
+        .prepare(
+          `INSERT INTO analysis_risk_finding_review_events
+             (id, analysis_id, risk_finding_id, finding_fingerprint,
+              actor_user_id, occurred_at, before_status, after_status,
+              before_owner_note, after_owner_note)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          eventId,
+          analysisId,
+          riskFindingId,
+          savedFinding.fingerprint,
+          userId,
+          timestamp,
+          currentDecision?.status ?? null,
+          nextStatus,
+          currentDecision?.ownerNote ?? null,
+          nextNote,
+        );
+
+      this.database.exec("COMMIT");
+      return {
+        decision: {
+          analysisId,
+          riskFindingId,
+          status: nextStatus,
+          ownerNote: nextNote,
+          updatedByUserId: userId,
+          updatedAt: timestamp,
+        },
+        event: {
+          id: eventId,
+          analysisId,
+          riskFindingId,
+          actorUserId: userId,
+          occurredAt: timestamp,
+          beforeStatus: currentDecision?.status ?? null,
+          afterStatus: nextStatus,
+          beforeOwnerNote: currentDecision?.ownerNote ?? null,
+          afterOwnerNote: nextNote,
+        },
+      };
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  getRiskFindingDecisionForUser(
+    analysisId: string,
+    riskFindingId: string,
+    userId: string,
+  ): RiskFindingDecision | null {
+    assertRiskFindingId(riskFindingId);
+    this.database.exec("BEGIN");
+    try {
+      const savedFinding = this.getOwnedRiskFinding(
+        analysisId,
+        riskFindingId,
+        userId,
+      );
+      if (!savedFinding) {
+        this.database.exec("COMMIT");
+        return null;
+      }
+
+      this.assertRiskFindingFingerprintIntegrity(
+        analysisId,
+        riskFindingId,
+        savedFinding.fingerprint,
+      );
+      const row = this.database
+        .prepare(
+          `SELECT analysis_id, risk_finding_id, finding_fingerprint, status,
+                  owner_note, updated_by_user_id, updated_at
+           FROM analysis_risk_finding_reviews
+           WHERE analysis_id = ? AND risk_finding_id = ?`,
+        )
+        .get(analysisId, riskFindingId) as
+        | Record<string, SQLOutputValue>
+        | undefined;
+      const decision = row
+        ? this.toRiskFindingDecision(row)
+        : null;
+      this.database.exec("COMMIT");
+      return decision;
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  getRiskFindingDecisionHistoryForUser(
+    analysisId: string,
+    riskFindingId: string,
+    userId: string,
+    limit = 50,
+    cursor?: string,
+  ): RiskFindingDecisionHistoryResponse | null {
+    assertRiskFindingId(riskFindingId);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new InvalidRiskFindingHistoryQueryError();
+    }
+    const decodedCursor =
+      cursor === undefined ? undefined : decodeRiskFindingHistoryCursor(cursor);
+
+    this.database.exec("BEGIN");
+    try {
+      const savedFinding = this.getOwnedRiskFinding(
+        analysisId,
+        riskFindingId,
+        userId,
+      );
+      if (!savedFinding) {
+        this.database.exec("COMMIT");
+        return null;
+      }
+
+      this.assertRiskFindingFingerprintIntegrity(
+        analysisId,
+        riskFindingId,
+        savedFinding.fingerprint,
+      );
+      const query = decodedCursor
+        ? `SELECT id, analysis_id, risk_finding_id, finding_fingerprint,
+                actor_user_id, occurred_at, before_status, after_status,
+                before_owner_note, after_owner_note
+         FROM analysis_risk_finding_review_events
+         WHERE analysis_id = ? AND risk_finding_id = ?
+           AND (
+             occurred_at < ?
+             OR (occurred_at = ? AND id < ?)
+           )
+         ORDER BY occurred_at DESC, id DESC
+         LIMIT ?`
+        : `SELECT id, analysis_id, risk_finding_id, finding_fingerprint,
+                actor_user_id, occurred_at, before_status, after_status,
+                before_owner_note, after_owner_note
+         FROM analysis_risk_finding_review_events
+         WHERE analysis_id = ? AND risk_finding_id = ?
+         ORDER BY occurred_at DESC, id DESC
+         LIMIT ?`;
+      const values = decodedCursor
+        ? this.database
+            .prepare(query)
+            .all(
+              analysisId,
+              riskFindingId,
+              decodedCursor.occurredAt,
+              decodedCursor.occurredAt,
+              decodedCursor.id,
+              limit + 1,
+            )
+        : this.database
+            .prepare(query)
+            .all(analysisId, riskFindingId, limit + 1);
+      const rows = values as Array<Record<string, SQLOutputValue>>;
+      const hasMore = rows.length > limit;
+      const pageRows = rows.slice(0, limit);
+      const events = pageRows.map((row) =>
+        this.toRiskFindingDecisionEvent(row, savedFinding.fingerprint),
+      );
+      const lastEvent = events.at(-1);
+      const response: RiskFindingDecisionHistoryResponse = {
+        analysisId,
+        riskFindingId,
+        events,
+        pagination: {
+          limit,
+          hasMore,
+          nextCursor:
+            hasMore && lastEvent
+              ? encodeRiskFindingHistoryCursor({
+                  occurredAt: lastEvent.occurredAt,
+                  id: lastEvent.id,
+                })
+              : null,
+        },
+      };
+      this.database.exec("COMMIT");
+      return response;
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   listNotificationsForUser(
     userId: string,
     limit: number,
@@ -1004,6 +1480,149 @@ export class AnalysisRepository {
 
   close(): void {
     this.database.close();
+  }
+
+  private getOwnedRiskFinding(
+    analysisId: string,
+    riskFindingId: string,
+    userId: string,
+  ): SavedRiskFinding | null {
+    const row = this.database
+      .prepare(
+        `SELECT input_text, extraction_json
+         FROM analyses
+         WHERE id = ? AND user_id = ?`,
+      )
+      .get(analysisId, userId) as
+      | Record<string, SQLOutputValue>
+      | undefined;
+    if (!row) {
+      return null;
+    }
+
+    const extraction = parseExtraction(
+      requireText(row.extraction_json, "extraction"),
+      requireText(row.input_text, "input text"),
+    );
+    const finding = extraction.qualityReview?.risks?.find(
+      (risk) => risk.id === riskFindingId,
+    );
+    return finding
+      ? { finding, fingerprint: fingerprintRiskFinding(finding) }
+      : null;
+  }
+
+  private assertRiskFindingFingerprintIntegrity(
+    analysisId: string,
+    riskFindingId: string,
+    expectedFingerprint: string,
+  ): void {
+    const decisionRow = this.database
+      .prepare(
+        `SELECT finding_fingerprint
+         FROM analysis_risk_finding_reviews
+         WHERE analysis_id = ? AND risk_finding_id = ?`,
+      )
+      .get(analysisId, riskFindingId) as
+      | Record<string, SQLOutputValue>
+      | undefined;
+    if (
+      decisionRow &&
+      requireText(decisionRow.finding_fingerprint, "finding fingerprint") !==
+        expectedFingerprint
+    ) {
+      throw new StaleRiskFindingReviewError();
+    }
+
+    const mismatchedEvent = this.database
+      .prepare(
+        `SELECT 1
+         FROM analysis_risk_finding_review_events
+         WHERE analysis_id = ? AND risk_finding_id = ?
+           AND finding_fingerprint <> ?
+         LIMIT 1`,
+      )
+      .get(analysisId, riskFindingId, expectedFingerprint);
+    if (mismatchedEvent) {
+      throw new StaleRiskFindingReviewError();
+    }
+  }
+
+  private toRiskFindingDecision(
+    row: Record<string, SQLOutputValue>,
+  ): RiskFindingDecision {
+    const status = requireText(row.status, "decision status");
+    if (!isRiskFindingDecisionStatus(status)) {
+      throw new Error("Stored risk-finding decision status is invalid.");
+    }
+    const ownerNote = requireNullableText(row.owner_note, "owner note");
+    if (
+      ownerNote !== null &&
+      (ownerNote.trim().length === 0 || ownerNote.length > 2000)
+    ) {
+      throw new Error("Stored risk-finding owner note is invalid.");
+    }
+
+    return {
+      analysisId: requireText(row.analysis_id, "analysis id"),
+      riskFindingId: requireText(row.risk_finding_id, "risk finding id"),
+      status,
+      ownerNote,
+      updatedByUserId: requireText(row.updated_by_user_id, "updating user id"),
+      updatedAt: requireText(row.updated_at, "decision update timestamp"),
+    };
+  }
+
+  private toRiskFindingDecisionEvent(
+    row: Record<string, SQLOutputValue>,
+    expectedFingerprint: string,
+  ): RiskFindingDecisionEvent {
+    if (
+      requireText(row.finding_fingerprint, "event finding fingerprint") !==
+      expectedFingerprint
+    ) {
+      throw new StaleRiskFindingReviewError();
+    }
+
+    const beforeStatusValue = requireNullableText(
+      row.before_status,
+      "before status",
+    );
+    if (
+      beforeStatusValue !== null &&
+      !isRiskFindingDecisionStatus(beforeStatusValue)
+    ) {
+      throw new Error("Stored risk-finding history has an invalid before status.");
+    }
+    const afterStatus = requireText(row.after_status, "after status");
+    if (!isRiskFindingDecisionStatus(afterStatus)) {
+      throw new Error("Stored risk-finding history has an invalid after status.");
+    }
+    const beforeOwnerNote = requireNullableText(
+      row.before_owner_note,
+      "before owner note",
+    );
+    const afterOwnerNote = requireNullableText(
+      row.after_owner_note,
+      "after owner note",
+    );
+    for (const note of [beforeOwnerNote, afterOwnerNote]) {
+      if (note !== null && (note.trim().length === 0 || note.length > 2000)) {
+        throw new Error("Stored risk-finding history has an invalid owner note.");
+      }
+    }
+
+    return {
+      id: requireText(row.id, "risk-finding event id"),
+      analysisId: requireText(row.analysis_id, "analysis id"),
+      riskFindingId: requireText(row.risk_finding_id, "risk finding id"),
+      actorUserId: requireText(row.actor_user_id, "risk-finding actor id"),
+      occurredAt: requireText(row.occurred_at, "risk-finding event timestamp"),
+      beforeStatus: beforeStatusValue,
+      afterStatus,
+      beforeOwnerNote,
+      afterOwnerNote,
+    };
   }
 
   private getClarificationResponsesForInvitation(

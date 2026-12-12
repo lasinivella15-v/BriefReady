@@ -60,6 +60,72 @@ function createEvidence(inputText, quotation) {
   };
 }
 
+function createRiskExtraction(
+  inputText,
+  riskId = "risk-confidential-export",
+  explanation = "Exporting confidential customer records could expose sensitive information.",
+) {
+  const sourceReference = createEvidence(inputText, inputText);
+  const candidate = {
+    ...createCandidate(inputText, inputText, "candidate-export"),
+    description: inputText,
+    explanation: "The request explicitly describes report export.",
+    sourceReferenceCheck: {
+      quotation: "exact_match",
+      positions: "matches_quote",
+    },
+  };
+
+  return {
+    candidates: [candidate],
+    analysisOutput: {
+      version: 1,
+      projectBrief: {
+        objective: {
+          text: inputText,
+          statementNature: "fact",
+          sourceReferences: [sourceReference],
+          requiresHumanReview: false,
+        },
+        scope: null,
+        targetUsers: [],
+        keyCapabilities: [],
+        constraints: [],
+      },
+      requirements: [
+        {
+          id: "requirement-export",
+          candidateTemporaryId: candidate.temporaryId,
+          description: inputText,
+          category: "Functional",
+          statementNature: "fact",
+          sourceReferences: [sourceReference],
+          requiresHumanReview: false,
+        },
+      ],
+      deliverables: [],
+      clarifications: [],
+    },
+    qualityReview: {
+      version: 1,
+      findings: [],
+      risks: [
+        {
+          id: riskId,
+          title: "Exported records need access controls",
+          explanation,
+          sourceReferences: [sourceReference],
+          suggestedMitigations: [
+            "Limit export access to authorized roles.",
+          ],
+          origin: "ai_generated",
+          requiresHumanReview: true,
+        },
+      ],
+    },
+  };
+}
+
 async function startTestServer(
   analysisService,
 ) {
@@ -212,7 +278,7 @@ test("POST returns original input and a mocked extraction", async (context) => {
             },
           ],
         },
-        qualityReview: { version: 1, findings: [] },
+        qualityReview: { version: 1, findings: [], risks: [] },
       });
     },
   });
@@ -248,6 +314,7 @@ test("POST returns original input and a mocked extraction", async (context) => {
   assert.deepEqual(body.extraction.qualityReview, {
     version: 1,
     findings: [],
+    risks: [],
   });
   assert.equal(
     body.extraction.analysisOutput.requirements[0].candidateTemporaryId,
@@ -1134,7 +1201,7 @@ test("analysis creation, retrieval, and review updates are isolated per user", a
         deliverables: [],
         clarifications: [],
       },
-      qualityReview: { version: 1, findings: [] },
+      qualityReview: { version: 1, findings: [], risks: [] },
     };
   });
   context.after(() => server.close());
@@ -1402,7 +1469,7 @@ test("client invitations isolate portal access and persist owner-reviewed answer
         },
       ],
     },
-    qualityReview: { version: 1, findings: [] },
+    qualityReview: { version: 1, findings: [], risks: [] },
   }));
   context.after(() => server.close());
   const owner = await createUserSession(server, "portal-owner@example.test");
@@ -1706,4 +1773,390 @@ test("production provider errors keep the response generic", async () => {
       process.env.NODE_ENV = previousNodeEnv;
     }
   }
+});
+
+test("risk decision endpoints require authentication", async (context) => {
+  const server = await startTestServer(async () => ({ candidates: [] }));
+  context.after(() => server.close());
+  const basePath =
+    "/api/v1/analyses/00000000-0000-4000-8000-000000000001/quality-review/risks/risk-1/review";
+  const requests = [
+    fetch(`${server.baseUrl}${basePath}`),
+    fetch(`${server.baseUrl}${basePath}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ status: "accepted" }),
+    }),
+    fetch(`${server.baseUrl}${basePath}/note`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ownerNote: "Note." }),
+    }),
+    fetch(`${server.baseUrl}${basePath}/history`),
+  ];
+
+  for (const response of await Promise.all(requests)) {
+    const body = await response.json();
+    assert.equal(response.status, 401);
+    assert.equal(body.error.code, "UNAUTHENTICATED");
+  }
+});
+
+test("owners can create, update, read, and paginate risk decision history", async (context) => {
+  const server = await startTestServer(async () => {
+    throw new Error("Risk-review tests must not invoke analysis generation.");
+  });
+  context.after(() => server.close());
+  const owner = await createUserSession(server, "risk-api-owner@example.test");
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+  const analysis = server.analysisRepository.saveAnalysis(
+    inputText,
+    createRiskExtraction(inputText),
+    owner.user.id,
+  );
+  const reviewPath = `/api/v1/analyses/${analysis.id}/quality-review/risks/risk-confidential-export/review`;
+
+  const initialRead = await fetch(`${server.baseUrl}${reviewPath}`, {
+    headers: { cookie: owner.cookie },
+  });
+  assert.equal(initialRead.status, 200);
+  assert.deepEqual(await initialRead.json(), { decision: null });
+
+  const invalidStatus = await fetch(`${server.baseUrl}${reviewPath}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({ status: "pending" }),
+  });
+  assert.equal(invalidStatus.status, 400);
+  assert.equal(
+    (await invalidStatus.json()).error.code,
+    "INVALID_RISK_FINDING_DECISION",
+  );
+
+  const whitespaceNote = await fetch(`${server.baseUrl}${reviewPath}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({ status: "accepted", ownerNote: "   " }),
+  });
+  assert.equal(whitespaceNote.status, 400);
+
+  const clientActor = await fetch(`${server.baseUrl}${reviewPath}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({
+      status: "accepted",
+      actorUserId: "forged-user",
+      updatedAt: "2000-01-01T00:00:00.000Z",
+    }),
+  });
+  assert.equal(clientActor.status, 400);
+
+  const created = await fetch(`${server.baseUrl}${reviewPath}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({
+      status: "accepted",
+      ownerNote: "Initial review note.",
+    }),
+  });
+  assert.equal(created.status, 200);
+  const createdBody = await created.json();
+  assert.equal(createdBody.decision.status, "accepted");
+  assert.equal(createdBody.decision.updatedByUserId, owner.user.id);
+  assert.equal(createdBody.event.actorUserId, owner.user.id);
+  assert.equal(createdBody.event.beforeStatus, null);
+  assert.equal(createdBody.event.afterOwnerNote, "Initial review note.");
+  assert.equal("findingFingerprint" in createdBody.decision, false);
+
+  const updatedNote = await fetch(`${server.baseUrl}${reviewPath}/note`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({ ownerNote: "Updated note." }),
+  });
+  assert.equal(updatedNote.status, 200);
+  const updatedNoteBody = await updatedNote.json();
+  assert.equal(updatedNoteBody.decision.status, "accepted");
+  assert.equal(updatedNoteBody.event.beforeOwnerNote, "Initial review note.");
+  assert.equal(updatedNoteBody.event.afterOwnerNote, "Updated note.");
+
+  const clearedNote = await fetch(`${server.baseUrl}${reviewPath}/note`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({ ownerNote: null }),
+  });
+  assert.equal(clearedNote.status, 200);
+  const clearedNoteBody = await clearedNote.json();
+  assert.equal(clearedNoteBody.decision.ownerNote, null);
+  assert.equal(clearedNoteBody.event.beforeOwnerNote, "Updated note.");
+  assert.equal(clearedNoteBody.event.afterOwnerNote, null);
+
+  const changedStatus = await fetch(`${server.baseUrl}${reviewPath}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({ status: "rejected" }),
+  });
+  assert.equal(changedStatus.status, 200);
+
+  const currentResponse = await fetch(`${server.baseUrl}${reviewPath}`, {
+    headers: { cookie: owner.cookie },
+  });
+  const current = await currentResponse.json();
+  assert.equal(current.decision.status, "rejected");
+  assert.equal(current.decision.ownerNote, null);
+
+  const historyPath = `${reviewPath}/history`;
+  const firstPageResponse = await fetch(
+    `${server.baseUrl}${historyPath}?limit=2`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(firstPageResponse.status, 200);
+  const firstPage = await firstPageResponse.json();
+  assert.equal(firstPage.events.length, 2);
+  assert.equal(firstPage.pagination.hasMore, true);
+  assert.deepEqual(
+    firstPage.events.map((event) => event.afterStatus),
+    ["rejected", "accepted"],
+  );
+  assert.ok(firstPage.events.every((event) => event.actorUserId === owner.user.id));
+  assert.ok(
+    firstPage.events.every(
+      (event) => !Number.isNaN(Date.parse(event.occurredAt)),
+    ),
+  );
+
+  const secondPageResponse = await fetch(
+    `${server.baseUrl}${historyPath}?limit=2&cursor=${encodeURIComponent(firstPage.pagination.nextCursor)}`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(secondPageResponse.status, 200);
+  const secondPage = await secondPageResponse.json();
+  assert.equal(secondPage.events.length, 2);
+  assert.equal(secondPage.pagination.hasMore, false);
+  assert.deepEqual(
+    secondPage.events.map((event) => event.afterStatus),
+    ["accepted", "accepted"],
+  );
+
+  const invalidNote = await fetch(`${server.baseUrl}${reviewPath}/note`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({ ownerNote: "x".repeat(2001) }),
+  });
+  assert.equal(invalidNote.status, 400);
+
+  const invalidPagination = await fetch(
+    `${server.baseUrl}${historyPath}?limit=101`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(invalidPagination.status, 400);
+  const invalidCursor = await fetch(
+    `${server.baseUrl}${historyPath}?cursor=not-a-cursor`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(invalidCursor.status, 400);
+});
+
+test("risk decision endpoints isolate owners and return 404 for missing resources", async (context) => {
+  const server = await startTestServer(async () => {
+    throw new Error("Risk-review tests must not invoke analysis generation.");
+  });
+  context.after(() => server.close());
+  const owner = await createUserSession(server, "risk-isolation-owner@example.test");
+  const other = await createUserSession(server, "risk-isolation-other@example.test");
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+  const analysis = server.analysisRepository.saveAnalysis(
+    inputText,
+    createRiskExtraction(inputText),
+    owner.user.id,
+  );
+  const reviewPath = `/api/v1/analyses/${analysis.id}/quality-review/risks/risk-confidential-export/review`;
+  const otherRequests = [
+    fetch(`${server.baseUrl}${reviewPath}`, {
+      headers: { cookie: other.cookie },
+    }),
+    fetch(`${server.baseUrl}${reviewPath}/history`, {
+      headers: { cookie: other.cookie },
+    }),
+    fetch(`${server.baseUrl}${reviewPath}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie: other.cookie },
+      body: JSON.stringify({ status: "accepted" }),
+    }),
+    fetch(`${server.baseUrl}${reviewPath}/note`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: other.cookie },
+      body: JSON.stringify({ ownerNote: "Not authorized." }),
+    }),
+  ];
+  for (const response of await Promise.all(otherRequests)) {
+    const body = await response.json();
+    assert.equal(response.status, 404);
+    assert.equal(body.error.code, "ANALYSIS_NOT_FOUND");
+  }
+
+  const database = new DatabaseSync(server.databasePath);
+  assert.equal(
+    database
+      .prepare("SELECT COUNT(*) AS count FROM analysis_risk_finding_reviews")
+      .get().count,
+    0,
+  );
+  assert.equal(
+    database
+      .prepare("SELECT COUNT(*) AS count FROM analysis_risk_finding_review_events")
+      .get().count,
+    0,
+  );
+  database.close();
+
+  const missingAnalysis = await fetch(
+    `${server.baseUrl}/api/v1/analyses/00000000-0000-4000-8000-000000000099/quality-review/risks/risk-confidential-export/review`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(missingAnalysis.status, 404);
+  assert.equal((await missingAnalysis.json()).error.code, "ANALYSIS_NOT_FOUND");
+
+  const missingFinding = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${analysis.id}/quality-review/risks/missing-risk/review`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(missingFinding.status, 404);
+  assert.equal((await missingFinding.json()).error.code, "RISK_FINDING_NOT_FOUND");
+
+  const legacy = server.analysisRepository.saveAnalysis(
+    inputText,
+    { candidates: createRiskExtraction(inputText).candidates },
+    owner.user.id,
+  );
+  const legacyResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${legacy.id}/quality-review/risks/risk-confidential-export/review/history`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(legacyResponse.status, 404);
+  assert.equal((await legacyResponse.json()).error.code, "RISK_FINDING_NOT_FOUND");
+
+  const ownerNoDecisionHistory = await fetch(
+    `${server.baseUrl}${reviewPath}/history`,
+    { headers: { cookie: owner.cookie } },
+  );
+  assert.equal(ownerNoDecisionHistory.status, 200);
+  assert.deepEqual((await ownerNoDecisionHistory.json()).events, []);
+});
+
+test("risk decision endpoints return conflicts for stale finding fingerprints", async (context) => {
+  const server = await startTestServer(async () => {
+    throw new Error("Risk-review tests must not invoke analysis generation.");
+  });
+  context.after(() => server.close());
+  const owner = await createUserSession(server, "risk-stale-owner@example.test");
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+  const extraction = createRiskExtraction(inputText);
+  const analysis = server.analysisRepository.saveAnalysis(
+    inputText,
+    extraction,
+    owner.user.id,
+  );
+  const reviewPath = `/api/v1/analyses/${analysis.id}/quality-review/risks/risk-confidential-export/review`;
+  const created = await fetch(`${server.baseUrl}${reviewPath}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({ status: "accepted" }),
+  });
+  assert.equal(created.status, 200);
+
+  extraction.qualityReview.risks[0].explanation =
+    "The same identifier now refers to a different risk.";
+  const database = new DatabaseSync(server.databasePath);
+  database
+    .prepare("UPDATE analyses SET extraction_json = ? WHERE id = ?")
+    .run(JSON.stringify(extraction), analysis.id);
+  database.close();
+
+  const responses = await Promise.all([
+    fetch(`${server.baseUrl}${reviewPath}`, {
+      headers: { cookie: owner.cookie },
+    }),
+    fetch(`${server.baseUrl}${reviewPath}/history`, {
+      headers: { cookie: owner.cookie },
+    }),
+    fetch(`${server.baseUrl}${reviewPath}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie: owner.cookie },
+      body: JSON.stringify({ status: "rejected" }),
+    }),
+  ]);
+  for (const response of responses) {
+    const body = await response.json();
+    assert.equal(response.status, 409);
+    assert.equal(body.error.code, "STALE_RISK_FINDING_REVIEW");
+  }
+});
+
+test("risk decision API rolls back current state when history insertion fails", async (context) => {
+  const server = await startTestServer(async () => {
+    throw new Error("Risk-review tests must not invoke analysis generation.");
+  });
+  context.after(() => server.close());
+  const owner = await createUserSession(server, "risk-rollback-owner@example.test");
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+  const analysis = server.analysisRepository.saveAnalysis(
+    inputText,
+    createRiskExtraction(inputText),
+    owner.user.id,
+  );
+  const reviewPath = `/api/v1/analyses/${analysis.id}/quality-review/risks/risk-confidential-export/review`;
+  const initial = await fetch(`${server.baseUrl}${reviewPath}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({
+      status: "accepted",
+      ownerNote: "Preserve this state.",
+    }),
+  });
+  assert.equal(initial.status, 200);
+
+  const database = new DatabaseSync(server.databasePath);
+  database.exec(`
+    CREATE TRIGGER fail_risk_review_api_event
+      BEFORE INSERT ON analysis_risk_finding_review_events
+      WHEN NEW.after_status = 'rejected'
+    BEGIN
+      SELECT RAISE(ABORT, 'forced API history insertion failure');
+    END;
+  `);
+  database.close();
+
+  const failedUpdate = await fetch(`${server.baseUrl}${reviewPath}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie: owner.cookie },
+    body: JSON.stringify({
+      status: "rejected",
+      ownerNote: "This must not persist.",
+    }),
+  });
+  assert.equal(failedUpdate.status, 500);
+  assert.equal(
+    (await failedUpdate.json()).error.code,
+    "INTERNAL_SERVER_ERROR",
+  );
+
+  const currentResponse = await fetch(`${server.baseUrl}${reviewPath}`, {
+    headers: { cookie: owner.cookie },
+  });
+  const current = await currentResponse.json();
+  assert.equal(current.decision.status, "accepted");
+  assert.equal(current.decision.ownerNote, "Preserve this state.");
+
+  const historyResponse = await fetch(
+    `${server.baseUrl}${reviewPath}/history`,
+    { headers: { cookie: owner.cookie } },
+  );
+  const history = await historyResponse.json();
+  assert.equal(history.events.length, 1);
+  assert.equal(history.events[0].afterStatus, "accepted");
+  assert.equal(history.events[0].afterOwnerNote, "Preserve this state.");
 });

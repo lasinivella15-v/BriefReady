@@ -10,6 +10,7 @@ import {
   createValidatedAnalysisOutputSchema,
 } from "./analysis-output.schema.js";
 import {
+  generatedAnalysisQualityReviewV1Schema,
   analysisQualityReviewV1Schema,
   createValidatedAnalysisQualityReviewSchema,
 } from "./quality-review.schema.js";
@@ -59,7 +60,7 @@ export const geminiAnalysisResponseSchema = z
   .object({
     candidates: z.array(requirementCandidateSchema).min(1).max(40),
     analysisOutput: analysisOutputV1Schema,
-    qualityReview: analysisQualityReviewV1Schema,
+    qualityReview: generatedAnalysisQualityReviewV1Schema,
   })
   .strict();
 

@@ -47,7 +47,7 @@ function createValidResponse(overrides = {}) {
     createEvidence(inputText, candidate.sourceQuotation),
   ];
 
-  return {
+  const response = {
     candidates: [candidate],
     analysisOutput: {
       ...createEmptyAnalysisOutput(),
@@ -63,9 +63,18 @@ function createValidResponse(overrides = {}) {
         },
       ],
     },
-    qualityReview: { version: 1, findings: [] },
+    qualityReview: { version: 1, findings: [], risks: [] },
     ...overrides,
   };
+
+  if (
+    response.qualityReview &&
+    response.qualityReview.risks === undefined
+  ) {
+    response.qualityReview = { ...response.qualityReview, risks: [] };
+  }
+
+  return response;
 }
 
 function createEvidence(input, quotation) {
@@ -288,7 +297,7 @@ test("accepts a complete grounded v1 analysis and keeps candidate identifiers", 
       JSON.stringify({
         candidates,
         analysisOutput: output,
-        qualityReview: { version: 1, findings: [] },
+        qualityReview: { version: 1, findings: [], risks: [] },
       }),
   });
 
@@ -575,7 +584,7 @@ test("bike-shop analysis keeps every explicit requirement, permissions constrain
       return JSON.stringify({
         candidates,
         analysisOutput: output,
-        qualityReview: { version: 1, findings: [] },
+        qualityReview: { version: 1, findings: [], risks: [] },
       });
     },
   });
@@ -865,6 +874,7 @@ test("quality review flags omissions, conflicting permissions, missing informati
         requiresHumanReview: true,
       },
     ],
+    risks: [],
   };
   const analyze = createAnalysisService({
     apiKey: "test-key",
@@ -907,6 +917,60 @@ test("quality review flags omissions, conflicting permissions, missing informati
   );
 });
 
+test("analysis service derives evidence positions for AI risk findings", async () => {
+  const analysisInput =
+    `${inputText} Customer payment card details must be stored in plain text.`;
+  const quotation = "Customer payment card details must be stored in plain text.";
+  const risk = {
+    id: "risk-payment-storage",
+    title: "Plain-text payment data may be exposed",
+    explanation:
+      "The request explicitly requires plain-text storage of payment card details, creating an exposure risk if the data store is accessed.",
+    sourceReferences: [
+      {
+        quotation,
+        startPosition: 0,
+        endPosition: 1,
+      },
+    ],
+    suggestedMitigations: [
+      "Consider tokenization or encryption for payment data, subject to client approval.",
+    ],
+    origin: "ai_generated",
+    requiresHumanReview: true,
+  };
+  const analyze = createAnalysisService({
+    apiKey: "test-key",
+    model: "test-model",
+    generateText: async () =>
+      JSON.stringify(
+        createValidResponse({
+          qualityReview: {
+            version: 1,
+            findings: [],
+            risks: [risk],
+          },
+        }),
+      ),
+  });
+
+  const result = await analyze(analysisInput);
+
+  assert.equal(result.qualityReview.risks[0].title, risk.title);
+  assert.equal(
+    result.qualityReview.risks[0].sourceReferences[0].startPosition,
+    analysisInput.indexOf(quotation),
+  );
+  assert.equal(
+    analysisInput.slice(
+      result.qualityReview.risks[0].sourceReferences[0].startPosition,
+      result.qualityReview.risks[0].sourceReferences[0].endPosition,
+    ),
+    quotation,
+  );
+  assert.equal(result.qualityReview.risks[0].requiresHumanReview, true);
+});
+
 test("accepts a false-positive suggestion only as a human-review item and preserves an empty report", async () => {
   const falsePositive = {
     id: "quality-false-positive",
@@ -945,7 +1009,11 @@ test("accepts a false-positive suggestion only as a human-review item and preser
     generateText: async () => JSON.stringify(createValidResponse()),
   });
   const clean = await analyzeEmpty(inputText);
-  assert.deepEqual(clean.qualityReview, { version: 1, findings: [] });
+  assert.deepEqual(clean.qualityReview, {
+    version: 1,
+    findings: [],
+    risks: [],
+  });
 });
 
 test("requires human review for an interpretation instead of presenting it as fact", async () => {
@@ -979,7 +1047,7 @@ test("requires human review for an interpretation instead of presenting it as fa
       JSON.stringify({
         candidates: [candidate],
         analysisOutput: output,
-        qualityReview: { version: 1, findings: [] },
+        qualityReview: { version: 1, findings: [], risks: [] },
       }),
   });
 
@@ -1026,7 +1094,7 @@ test("short vague requests remain valid without fabricated brief facts or delive
       JSON.stringify({
         candidates: [gap],
         analysisOutput: output,
-        qualityReview: { version: 1, findings: [] },
+        qualityReview: { version: 1, findings: [], risks: [] },
       }),
   });
 
@@ -1117,7 +1185,7 @@ test("derives end-exclusive source positions from an exact quotation", async () 
       JSON.stringify({
         candidates: [modelCandidate],
         analysisOutput: createLinkedAnalysisOutput(inputText, modelCandidate),
-        qualityReview: { version: 1, findings: [] },
+        qualityReview: { version: 1, findings: [], risks: [] },
       }),
   });
 
@@ -1151,7 +1219,7 @@ test("preserves review status when the quotation is not in the original input", 
       JSON.stringify({
         candidates: [modelCandidate],
         analysisOutput: createLinkedAnalysisOutput(inputText, modelCandidate),
-        qualityReview: { version: 1, findings: [] },
+        qualityReview: { version: 1, findings: [], risks: [] },
       }),
   });
 
@@ -1166,7 +1234,7 @@ test("preserves review status when the quotation is not in the original input", 
   });
 });
 
-test("uses the first exact occurrence when a quotation is repeated", async () => {
+test("preserves the intended occurrence when a candidate quotation is repeated", async () => {
   const repeatedInput =
     "customers can view products; customers can view products.";
   const sourceQuotation = "customers can view products";
@@ -1187,7 +1255,7 @@ test("uses the first exact occurrence when a quotation is repeated", async () =>
           repeatedInput,
           modelCandidate,
         ),
-        qualityReview: { version: 1, findings: [] },
+        qualityReview: { version: 1, findings: [], risks: [] },
       }),
   });
 
@@ -1195,12 +1263,137 @@ test("uses the first exact occurrence when a quotation is repeated", async () =>
   const candidate = result.candidates[0];
 
   assert.notEqual(firstPosition, secondPosition);
-  assert.equal(candidate.startPosition, firstPosition);
+  assert.equal(candidate.startPosition, secondPosition);
   assert.equal(
     candidate.endPosition,
-    firstPosition + sourceQuotation.length,
+    secondPosition + sourceQuotation.length,
   );
   assert.equal(candidate.sourceReferenceCheck.positions, "matches_quote");
+});
+
+test("preserves and validates the intended occurrence for repeated risk evidence", async () => {
+  const quotation = "Payment card details must be stored in plain text.";
+  const repeatedInput =
+    `Request one: ${quotation} Request two: ${quotation}`;
+  const intendedStart = repeatedInput.lastIndexOf(quotation);
+  const gap = createValidCandidate({
+    temporaryId: "gap-payment-storage",
+    category: "Potential Information Gap",
+    statementNature: "Information Gap",
+    sourceQuotation: null,
+    startPosition: null,
+    endPosition: null,
+    explanation: "The request repeats an explicit data-storage condition.",
+    unresolvedDetails: [],
+    ambiguityForReview: null,
+    requiresHumanReview: true,
+  });
+  const risk = {
+    id: "risk-plain-text",
+    title: "Plain-text payment data may be exposed",
+    explanation:
+      "The request explicitly requires plain-text payment data storage, which could expose sensitive data if the store is accessed.",
+    sourceReferences: [
+      {
+        quotation,
+        startPosition: intendedStart,
+        endPosition: intendedStart + quotation.length,
+      },
+    ],
+    suggestedMitigations: [
+      "Consider tokenization or encryption, subject to client approval.",
+    ],
+    origin: "ai_generated",
+    requiresHumanReview: true,
+  };
+  const analyze = createAnalysisService({
+    apiKey: "test-key",
+    model: "test-model",
+    generateText: async () =>
+      JSON.stringify(
+        createValidResponse({
+          candidates: [gap],
+          analysisOutput: createEmptyAnalysisOutput(),
+          qualityReview: {
+            version: 1,
+            findings: [],
+            risks: [risk],
+          },
+        }),
+      ),
+  });
+
+  const result = await analyze(repeatedInput);
+  const reference = result.qualityReview.risks[0].sourceReferences[0];
+
+  assert.equal(reference.startPosition, intendedStart);
+  assert.equal(reference.endPosition, intendedStart + quotation.length);
+  assert.equal(
+    repeatedInput.slice(reference.startPosition, reference.endPosition),
+    quotation,
+  );
+});
+
+test("rejects ambiguous repeated risk evidence with an invalid proposed offset", async () => {
+  const quotation = "Payment card details must be stored in plain text.";
+  const repeatedInput =
+    `Request one: ${quotation} Request two: ${quotation}`;
+  const invalidStart = repeatedInput.indexOf(quotation) + 1;
+  const gap = createValidCandidate({
+    temporaryId: "gap-payment-storage",
+    category: "Potential Information Gap",
+    statementNature: "Information Gap",
+    sourceQuotation: null,
+    startPosition: null,
+    endPosition: null,
+    explanation: "The request includes an explicit storage condition.",
+    unresolvedDetails: [],
+    ambiguityForReview: null,
+    requiresHumanReview: true,
+  });
+  const response = createValidResponse({
+    candidates: [gap],
+    analysisOutput: createEmptyAnalysisOutput(),
+    qualityReview: {
+      version: 1,
+      findings: [],
+      risks: [
+        {
+          id: "risk-plain-text",
+          title: "Plain-text payment data may be exposed",
+          explanation:
+            "The request explicitly requires plain-text payment data storage, which could expose sensitive data if the store is accessed.",
+          sourceReferences: [
+            {
+              quotation,
+              startPosition: invalidStart,
+              endPosition: invalidStart + quotation.length,
+            },
+          ],
+          suggestedMitigations: [
+            "Consider tokenization or encryption, subject to client approval.",
+          ],
+          origin: "ai_generated",
+          requiresHumanReview: true,
+        },
+      ],
+    },
+  });
+  let callCount = 0;
+  const analyze = createAnalysisService({
+    apiKey: "test-key",
+    model: "test-model",
+    generateText: async () => {
+      callCount += 1;
+      return JSON.stringify(response);
+    },
+  });
+
+  await assert.rejects(analyze(repeatedInput), {
+    code: "INVALID_GEMINI_RESPONSE",
+    statusCode: 502,
+  });
+  assert.equal(callCount, 2);
 });
 
 test("information gaps may omit quotations and positions", async () => {
@@ -1235,7 +1428,7 @@ test("information gaps may omit quotations and positions", async () => {
             },
           ],
         },
-        qualityReview: { version: 1, findings: [] },
+        qualityReview: { version: 1, findings: [], risks: [] },
       }),
   });
 

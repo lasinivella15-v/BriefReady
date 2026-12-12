@@ -201,53 +201,66 @@ export function formatAnalysisQualityReview(
   review: AnalysisQualityReviewV1,
   output: AnalysisOutputV1,
 ): string {
-  const findings =
-    review.findings.length === 0
-      ? ["No potential issues were flagged. This does not guarantee completeness or absence of conflicts."]
-      : review.findings.map((finding) => {
-          const requirements = finding.relatedRequirementIds.map((id) => {
-            const item = output.requirements.find(
-              (requirement) => requirement.id === id,
-            );
-            return `Requirement ${id}${item ? `: ${item.description}` : ""}`;
-          });
-          const deliverables = finding.relatedDeliverableIds.map((id) => {
-            const item = output.deliverables.find(
-              (deliverable) => deliverable.id === id,
-            );
-            return `Deliverable ${id}${item ? `: ${item.description}` : ""}`;
-          });
-          const clarifications = finding.relatedClarificationIds.map((id) => {
-            const item = output.clarifications.find(
-              (clarification) => clarification.id === id,
-            );
-            return `Clarification ${id}${item ? `: ${item.question}` : ""}`;
-          });
-          const relatedItems = [
-            ...requirements,
-            ...deliverables,
-            ...clarifications,
-          ];
+  const findings = review.findings.map((finding) => {
+    const requirements = finding.relatedRequirementIds.map((id) => {
+      const item = output.requirements.find(
+        (requirement) => requirement.id === id,
+      );
+      return `Requirement ${id}${item ? `: ${item.description}` : ""}`;
+    });
+    const deliverables = finding.relatedDeliverableIds.map((id) => {
+      const item = output.deliverables.find(
+        (deliverable) => deliverable.id === id,
+      );
+      return `Deliverable ${id}${item ? `: ${item.description}` : ""}`;
+    });
+    const clarifications = finding.relatedClarificationIds.map((id) => {
+      const item = output.clarifications.find(
+        (clarification) => clarification.id === id,
+      );
+      return `Clarification ${id}${item ? `: ${item.question}` : ""}`;
+    });
+    const relatedItems = [
+      ...requirements,
+      ...deliverables,
+      ...clarifications,
+    ];
 
-          return [
-            `### ${qualityFindingLabels[finding.kind]}`,
-            finding.summary,
-            "AI suggestion; human review required. Not a client-confirmed fact.",
-            `Sections to review: ${finding.relatedSections.length > 0 ? finding.relatedSections.map((section) => qualitySectionLabels[section]).join(", ") : "None linked."}`,
-            `Related candidate IDs: ${finding.relatedCandidateTemporaryIds.length > 0 ? finding.relatedCandidateTemporaryIds.join(", ") : "None linked."}`,
-            `Related requirement IDs: ${finding.relatedRequirementIds.length > 0 ? finding.relatedRequirementIds.join(", ") : "None linked."}`,
-            `Related deliverable IDs: ${finding.relatedDeliverableIds.length > 0 ? finding.relatedDeliverableIds.join(", ") : "None linked."}`,
-            `Related clarification IDs: ${finding.relatedClarificationIds.length > 0 ? finding.relatedClarificationIds.join(", ") : "None linked."}`,
-            `Related items:\n${relatedItems.length > 0 ? relatedItems.map((item) => `  - ${item}`).join("\n") : "  None linked."}`,
-            ...formatEvidence(finding.sourceReferences),
-          ].join("\n");
-        });
+    return [
+      `### ${qualityFindingLabels[finding.kind]}`,
+      finding.summary,
+      "AI suggestion; human review required. Not a client-confirmed fact.",
+      `Sections to review: ${finding.relatedSections.length > 0 ? finding.relatedSections.map((section) => qualitySectionLabels[section]).join(", ") : "None linked."}`,
+      `Related candidate IDs: ${finding.relatedCandidateTemporaryIds.length > 0 ? finding.relatedCandidateTemporaryIds.join(", ") : "None linked."}`,
+      `Related requirement IDs: ${finding.relatedRequirementIds.length > 0 ? finding.relatedRequirementIds.join(", ") : "None linked."}`,
+      `Related deliverable IDs: ${finding.relatedDeliverableIds.length > 0 ? finding.relatedDeliverableIds.join(", ") : "None linked."}`,
+      `Related clarification IDs: ${finding.relatedClarificationIds.length > 0 ? finding.relatedClarificationIds.join(", ") : "None linked."}`,
+      `Related items:\n${relatedItems.length > 0 ? relatedItems.map((item) => `  - ${item}`).join("\n") : "  None linked."}`,
+      ...formatEvidence(finding.sourceReferences),
+    ].join("\n");
+  });
+  const risks = (review.risks ?? []).map((risk) =>
+    [
+      `### Risk: ${risk.title}`,
+      risk.explanation,
+      "AI-generated suggestion; human review required. Mitigations are not client-confirmed decisions.",
+      "Suggested mitigations:",
+      ...risk.suggestedMitigations.map((mitigation) => `- ${mitigation}`),
+      ...formatEvidence(risk.sourceReferences),
+    ].join("\n"),
+  );
+  const reportItems =
+    findings.length === 0 && risks.length === 0
+      ? [
+          "No potential issues were flagged. This does not guarantee completeness or absence of conflicts.",
+        ]
+      : [...findings, ...risks];
 
   return [
     "# AI Quality Report",
     "AI suggestions requiring human review; these are not client-confirmed facts.",
     "An empty report does not guarantee completeness or absence of conflicts.",
-    ...findings,
+    ...reportItems,
   ].join("\n\n");
 }
 

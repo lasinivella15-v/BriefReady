@@ -799,6 +799,104 @@ textarea {
     overflow-wrap: anywhere;
   }
 
+  .br-output-risk-card {
+    border-inline-start: 4px solid var(--br-color-warning-border);
+    background: var(--br-color-surface-muted);
+  }
+
+  .br-risk-review {
+    min-width: 0;
+    margin-top: 1rem;
+    border-top: 1px solid var(--br-color-border);
+    padding-top: 0.9rem;
+    overflow-wrap: anywhere;
+  }
+
+  .br-risk-review-heading,
+  .br-risk-review-history h6 {
+    color: var(--br-color-text-strong);
+    font-size: 0.82rem;
+    font-weight: 700;
+  }
+
+  .br-risk-review-description,
+  .br-risk-review-message,
+  .br-risk-review-current,
+  .br-risk-review-note > p,
+  .br-risk-review-history {
+    color: var(--br-color-text-muted);
+    font-size: var(--br-font-size-sm);
+    line-height: 1.6;
+  }
+
+  .br-risk-review-actions {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.65rem;
+  }
+
+  .br-risk-review-current {
+    margin-top: 0.65rem;
+    border-radius: var(--br-radius-control);
+    background: var(--br-color-surface);
+    padding: 0.65rem 0.75rem;
+  }
+
+  .br-risk-review-note {
+    min-width: 0;
+    margin-top: 0.85rem;
+  }
+
+  .br-risk-review-note label {
+    display: block;
+    color: var(--br-color-text-strong);
+    font-size: 0.76rem;
+    font-weight: 700;
+  }
+
+  .br-risk-review-note textarea {
+    width: 100%;
+    min-height: 5.5rem;
+    margin-top: 0.35rem;
+    overflow-wrap: anywhere;
+  }
+
+  .br-risk-review-note > p {
+    margin-top: 0.25rem;
+    font-size: 0.72rem;
+  }
+
+  .br-risk-review-history {
+    margin-top: 1rem;
+  }
+
+  .br-risk-review-history ol {
+    display: grid;
+    gap: 0.7rem;
+    margin-top: 0.55rem;
+  }
+
+  .br-risk-review-history li {
+    min-width: 0;
+    border-inline-start: 2px solid var(--br-color-border-strong);
+    padding-inline-start: 0.7rem;
+    overflow-wrap: anywhere;
+  }
+
+  .br-risk-review-error {
+    margin-top: 0.6rem;
+    color: var(--br-color-danger-text);
+    font-size: var(--br-font-size-sm);
+  }
+
+  .br-risk-review-success {
+    margin-top: 0.6rem;
+    color: var(--br-color-success-text);
+    font-size: var(--br-font-size-sm);
+  }
+
   .br-output-card-meta,
   .br-output-category-heading {
     display: flex;

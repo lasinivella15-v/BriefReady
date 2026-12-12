@@ -7,8 +7,12 @@ import {
   AnalysisRequestError,
   getAnalysisHistory,
   getLatestAnalysis,
+  getRiskFindingDecision,
+  getRiskFindingDecisionHistory,
   saveReviewItems,
+  saveRiskFindingDecision,
   updateDeliverableChecklist,
+  updateRiskFindingReviewNote,
 } from "./analysisService";
 import type { PersistedAnalysisResponse } from "../types/analysis";
 
@@ -577,6 +581,176 @@ describe("getAnalysisHistory", () => {
     await expect(getAnalysisHistory()).rejects.toMatchObject({
       code: "INVALID_RESPONSE",
       status: 200,
+    });
+  });
+
+  describe("risk finding review API", () => {
+    const analysisId = responseBody.id;
+    const riskFindingId = "risk-payment-data";
+    const occurredAt = "2026-12-10T12:30:00.000Z";
+    const decision = {
+      analysisId,
+      riskFindingId,
+      status: "accepted" as const,
+      ownerNote: "Reviewed with the project owner.",
+      updatedByUserId: "owner-user-1",
+      updatedAt: occurredAt,
+    };
+    const event = {
+      id: "event-1",
+      analysisId,
+      riskFindingId,
+      actorUserId: "owner-user-1",
+      occurredAt,
+      beforeStatus: null,
+      afterStatus: "accepted" as const,
+      beforeOwnerNote: null,
+      afterOwnerNote: "Reviewed with the project owner.",
+    };
+    const result = { decision, event };
+    const riskReviewPath =
+      `/api/v1/analyses/${analysisId}/quality-review/risks/${riskFindingId}/review`;
+
+    it("retrieves the current decision, including an empty decision state", async () => {
+      const fetchMock = vi.fn(async () => jsonResponse({ decision }, 200));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        getRiskFindingDecision(analysisId, riskFindingId),
+      ).resolves.toEqual(decision);
+      expect(fetchMock).toHaveBeenCalledWith(riskReviewPath, {
+        credentials: "include",
+      });
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => jsonResponse({ decision: null }, 200)),
+      );
+      await expect(
+        getRiskFindingDecision(analysisId, riskFindingId),
+      ).resolves.toBeNull();
+    });
+
+    it.each([
+      ["accepted", "accepted"],
+      ["rejected", "rejected"],
+      ["needs clarification", "needs_clarification"],
+    ] as const)(
+      "submits the %s status without client-controlled actor fields",
+      async (_label, status) => {
+        const fetchMock = vi.fn(async () => jsonResponse(result, 200));
+        vi.stubGlobal("fetch", fetchMock);
+
+        await expect(
+          saveRiskFindingDecision(analysisId, riskFindingId, status),
+        ).resolves.toEqual(result);
+        expect(fetchMock).toHaveBeenCalledWith(riskReviewPath, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status }),
+          credentials: "include",
+        });
+      },
+    );
+
+    it("sends optional notes on decision updates and supports clearing notes", async () => {
+      const fetchMock = vi.fn(async () => jsonResponse(result, 200));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await saveRiskFindingDecision(
+        analysisId,
+        riskFindingId,
+        "accepted",
+        "Owner note.",
+      );
+      expect(fetchMock).toHaveBeenCalledWith(riskReviewPath, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "accepted", ownerNote: "Owner note." }),
+        credentials: "include",
+      });
+
+      await updateRiskFindingReviewNote(analysisId, riskFindingId, null);
+      expect(fetchMock).toHaveBeenLastCalledWith(`${riskReviewPath}/note`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ownerNote: null }),
+        credentials: "include",
+      });
+    });
+
+    it("loads paginated history using an encoded cursor", async () => {
+      const cursor = "cursor+one/value";
+      const history = {
+        analysisId,
+        riskFindingId,
+        events: [event],
+        pagination: {
+          limit: 20,
+          hasMore: true,
+          nextCursor: "next-cursor",
+        },
+      };
+      const fetchMock = vi.fn(async () => jsonResponse(history, 200));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        getRiskFindingDecisionHistory(
+          analysisId,
+          riskFindingId,
+          20,
+          cursor,
+        ),
+      ).resolves.toEqual(history);
+      expect(fetchMock).toHaveBeenCalledWith(
+        `${riskReviewPath}/history?limit=20&cursor=cursor%2Bone%2Fvalue`,
+        { credentials: "include" },
+      );
+    });
+
+    it("rejects malformed or cross-finding API responses", async () => {
+      const fetchMock = vi.fn(async () =>
+        jsonResponse(
+          {
+            ...result,
+            decision: { ...decision, riskFindingId: "another-risk" },
+          },
+          200,
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        saveRiskFindingDecision(
+          analysisId,
+          riskFindingId,
+          "accepted",
+        ),
+      ).rejects.toMatchObject({ code: "INVALID_RESPONSE", status: 200 });
+    });
+
+    it("preserves stale-finding conflicts as actionable errors", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          jsonResponse(
+            { error: { code: "STALE_RISK_FINDING_REVIEW" } },
+            409,
+          ),
+        ),
+      );
+
+      await expect(
+        saveRiskFindingDecision(
+          analysisId,
+          riskFindingId,
+          "rejected",
+        ),
+      ).rejects.toMatchObject({
+        code: "STALE_RISK_FINDING_REVIEW",
+        status: 409,
+        message: expect.stringContaining("finding has changed"),
+      });
     });
   });
 });

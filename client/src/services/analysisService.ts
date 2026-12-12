@@ -33,6 +33,11 @@ import type {
   ClientPortalAnalysis,
   ReviewHistoryEvent,
   ReviewHistoryResponse,
+  RiskFindingDecision,
+  RiskFindingDecisionEvent,
+  RiskFindingDecisionHistoryResponse,
+  RiskFindingDecisionResponse,
+  RiskFindingDecisionStatus,
 } from "../types/review";
 import { notifyAuthenticationExpired } from "./authService";
 
@@ -99,6 +104,30 @@ const apiErrorMessages = new Map<string, string>([
   [
     "DELIVERABLE_NOT_FOUND",
     "That deliverable is no longer available in this analysis.",
+  ],
+  [
+    "INVALID_RISK_FINDING_DECISION",
+    "The risk review is invalid. Check your selection and note, then try again.",
+  ],
+  [
+    "INVALID_RISK_FINDING_REVIEW_NOTE",
+    "The review note is invalid. Use up to 2,000 characters and try again.",
+  ],
+  [
+    "INVALID_RISK_FINDING_HISTORY_QUERY",
+    "Risk review history couldn't be loaded. Please try again.",
+  ],
+  [
+    "RISK_FINDING_NOT_FOUND",
+    "This risk finding is no longer available. Reload the saved analysis.",
+  ],
+  [
+    "RISK_FINDING_DECISION_NOT_FOUND",
+    "Record a decision before adding a review note.",
+  ],
+  [
+    "STALE_RISK_FINDING_REVIEW",
+    "This risk finding has changed. Reload the saved analysis before reviewing it.",
   ],
 ]);
 
@@ -949,6 +978,184 @@ export async function getReviewHistory(
     );
   }
   return body as unknown as ReviewHistoryResponse;
+}
+
+const riskFindingDecisionStatuses = [
+  "accepted",
+  "rejected",
+  "needs_clarification",
+] as const satisfies readonly RiskFindingDecisionStatus[];
+
+function isRiskFindingDecision(
+  value: unknown,
+  analysisId: string,
+  riskFindingId: string,
+): value is RiskFindingDecision {
+  return (
+    isRecord(value) &&
+    value.analysisId === analysisId &&
+    value.riskFindingId === riskFindingId &&
+    isOneOf(value.status, riskFindingDecisionStatuses) &&
+    isNullableString(value.ownerNote) &&
+    typeof value.updatedByUserId === "string" &&
+    typeof value.updatedAt === "string" &&
+    !Number.isNaN(Date.parse(value.updatedAt))
+  );
+}
+
+function isRiskFindingDecisionEvent(
+  value: unknown,
+  analysisId: string,
+  riskFindingId: string,
+): value is RiskFindingDecisionEvent {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.analysisId === analysisId &&
+    value.riskFindingId === riskFindingId &&
+    typeof value.actorUserId === "string" &&
+    typeof value.occurredAt === "string" &&
+    !Number.isNaN(Date.parse(value.occurredAt)) &&
+    (value.beforeStatus === null ||
+      isOneOf(value.beforeStatus, riskFindingDecisionStatuses)) &&
+    isOneOf(value.afterStatus, riskFindingDecisionStatuses) &&
+    isNullableString(value.beforeOwnerNote) &&
+    isNullableString(value.afterOwnerNote)
+  );
+}
+
+function isRiskFindingDecisionResponse(
+  value: unknown,
+  analysisId: string,
+  riskFindingId: string,
+): value is RiskFindingDecisionResponse {
+  return (
+    isRecord(value) &&
+    isRiskFindingDecision(value.decision, analysisId, riskFindingId) &&
+    (value.event === null ||
+      isRiskFindingDecisionEvent(value.event, analysisId, riskFindingId))
+  );
+}
+
+function riskFindingReviewPath(
+  analysisId: string,
+  riskFindingId: string,
+): string {
+  return `${endpoint}/${encodeURIComponent(analysisId)}/quality-review/risks/${encodeURIComponent(riskFindingId)}/review`;
+}
+
+export async function getRiskFindingDecision(
+  analysisId: string,
+  riskFindingId: string,
+): Promise<RiskFindingDecision | null> {
+  const { body, status } = await requestJson(
+    riskFindingReviewPath(analysisId, riskFindingId),
+  );
+  if (
+    !isRecord(body) ||
+    (body.decision !== null &&
+      !isRiskFindingDecision(body.decision, analysisId, riskFindingId))
+  ) {
+    throw new AnalysisRequestError(
+      "BriefReady received an unexpected response. Please try again.",
+      "INVALID_RESPONSE",
+      status,
+    );
+  }
+  return body.decision as RiskFindingDecision | null;
+}
+
+export async function saveRiskFindingDecision(
+  analysisId: string,
+  riskFindingId: string,
+  status: RiskFindingDecisionStatus,
+  ownerNote?: string | null,
+): Promise<RiskFindingDecisionResponse> {
+  const body: {
+    status: RiskFindingDecisionStatus;
+    ownerNote?: string | null;
+  } = { status };
+  if (ownerNote !== undefined) {
+    body.ownerNote = ownerNote;
+  }
+  const { body: responseBody, status: httpStatus } = await requestJson(
+    riskFindingReviewPath(analysisId, riskFindingId),
+    jsonRequest("PUT", body),
+  );
+  if (
+    !isRiskFindingDecisionResponse(
+      responseBody,
+      analysisId,
+      riskFindingId,
+    )
+  ) {
+    throw new AnalysisRequestError(
+      "BriefReady received an unexpected response. Please try again.",
+      "INVALID_RESPONSE",
+      httpStatus,
+    );
+  }
+  return responseBody;
+}
+
+export async function updateRiskFindingReviewNote(
+  analysisId: string,
+  riskFindingId: string,
+  ownerNote: string | null,
+): Promise<RiskFindingDecisionResponse> {
+  const { body, status } = await requestJson(
+    `${riskFindingReviewPath(analysisId, riskFindingId)}/note`,
+    jsonRequest("PATCH", { ownerNote }),
+  );
+  if (!isRiskFindingDecisionResponse(body, analysisId, riskFindingId)) {
+    throw new AnalysisRequestError(
+      "BriefReady received an unexpected response. Please try again.",
+      "INVALID_RESPONSE",
+      status,
+    );
+  }
+  return body;
+}
+
+export async function getRiskFindingDecisionHistory(
+  analysisId: string,
+  riskFindingId: string,
+  limit = 20,
+  cursor?: string,
+): Promise<RiskFindingDecisionHistoryResponse> {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (cursor) {
+    query.set("cursor", cursor);
+  }
+  const { body, status } = await requestJson(
+    `${riskFindingReviewPath(analysisId, riskFindingId)}/history?${query}`,
+  );
+  if (
+    !isRecord(body) ||
+    body.analysisId !== analysisId ||
+    body.riskFindingId !== riskFindingId ||
+    !Array.isArray(body.events) ||
+    !body.events.every((event) =>
+      isRiskFindingDecisionEvent(event, analysisId, riskFindingId),
+    ) ||
+    !isRecord(body.pagination) ||
+    typeof body.pagination.limit !== "number" ||
+    !Number.isInteger(body.pagination.limit) ||
+    body.pagination.limit < 1 ||
+    body.pagination.limit > 100 ||
+    typeof body.pagination.hasMore !== "boolean" ||
+    !isNullableString(body.pagination.nextCursor) ||
+    (body.pagination.hasMore && !body.pagination.nextCursor) ||
+    (!body.pagination.hasMore && body.pagination.nextCursor !== null) ||
+    body.events.length > body.pagination.limit
+  ) {
+    throw new AnalysisRequestError(
+      "BriefReady received an unexpected response. Please try again.",
+      "INVALID_RESPONSE",
+      status,
+    );
+  }
+  return body as unknown as RiskFindingDecisionHistoryResponse;
 }
 
 function isClarificationResponse(value: unknown): value is ClarificationResponse {

@@ -313,6 +313,108 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 9,
+    name: "add-risk-finding-review-tracking",
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS analysis_risk_finding_reviews (
+          analysis_id TEXT NOT NULL
+            REFERENCES analyses(id) ON DELETE CASCADE,
+          risk_finding_id TEXT NOT NULL
+            CHECK (
+              length(risk_finding_id) BETWEEN 1 AND 64
+              AND length(trim(risk_finding_id)) > 0
+            ),
+          finding_fingerprint TEXT NOT NULL
+            CHECK (
+              length(finding_fingerprint) = 64
+              AND finding_fingerprint NOT GLOB '*[^0-9a-f]*'
+            ),
+          status TEXT NOT NULL
+            CHECK (status IN ('accepted', 'rejected', 'needs_clarification')),
+          owner_note TEXT
+            CHECK (
+              owner_note IS NULL
+              OR (
+                length(owner_note) <= 2000
+                AND length(trim(owner_note)) > 0
+              )
+            ),
+          updated_by_user_id TEXT NOT NULL
+            REFERENCES users(id) ON DELETE RESTRICT,
+          updated_at TEXT NOT NULL
+            CHECK (julianday(updated_at) IS NOT NULL),
+          PRIMARY KEY (analysis_id, risk_finding_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS analysis_risk_finding_review_events (
+          id TEXT PRIMARY KEY NOT NULL,
+          analysis_id TEXT NOT NULL,
+          risk_finding_id TEXT NOT NULL
+            CHECK (
+              length(risk_finding_id) BETWEEN 1 AND 64
+              AND length(trim(risk_finding_id)) > 0
+            ),
+          finding_fingerprint TEXT NOT NULL
+            CHECK (
+              length(finding_fingerprint) = 64
+              AND finding_fingerprint NOT GLOB '*[^0-9a-f]*'
+            ),
+          actor_user_id TEXT NOT NULL
+            REFERENCES users(id) ON DELETE RESTRICT,
+          occurred_at TEXT NOT NULL
+            CHECK (julianday(occurred_at) IS NOT NULL),
+          before_status TEXT
+            CHECK (
+              before_status IS NULL
+              OR before_status IN ('accepted', 'rejected', 'needs_clarification')
+            ),
+          after_status TEXT NOT NULL
+            CHECK (after_status IN ('accepted', 'rejected', 'needs_clarification')),
+          before_owner_note TEXT
+            CHECK (
+              before_owner_note IS NULL
+              OR (
+                length(before_owner_note) <= 2000
+                AND length(trim(before_owner_note)) > 0
+              )
+            ),
+          after_owner_note TEXT
+            CHECK (
+              after_owner_note IS NULL
+              OR (
+                length(after_owner_note) <= 2000
+                AND length(trim(after_owner_note)) > 0
+              )
+            ),
+          CHECK (before_status IS NOT NULL OR before_owner_note IS NULL),
+          FOREIGN KEY (analysis_id, risk_finding_id)
+            REFERENCES analysis_risk_finding_reviews(analysis_id, risk_finding_id)
+            ON DELETE CASCADE
+        );
+
+        CREATE TRIGGER IF NOT EXISTS analysis_risk_finding_review_events_no_update
+          BEFORE UPDATE ON analysis_risk_finding_review_events
+        BEGIN
+          SELECT RAISE(ABORT, 'risk-finding review events are append-only');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS analysis_risk_finding_review_events_no_delete
+          BEFORE DELETE ON analysis_risk_finding_review_events
+          WHEN EXISTS (
+            SELECT 1 FROM analyses WHERE id = OLD.analysis_id
+          )
+        BEGIN
+          SELECT RAISE(ABORT, 'risk-finding review events are append-only');
+        END;
+
+        CREATE INDEX IF NOT EXISTS analysis_risk_finding_review_events_history_idx
+          ON analysis_risk_finding_review_events
+             (analysis_id, risk_finding_id, occurred_at, id);
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync): void {

@@ -235,6 +235,20 @@ describe("analysis export formatting", () => {
           requiresHumanReview: true as const,
         },
       ],
+      risks: [
+        {
+          id: "risk-order-fulfilment",
+          title: "Order fulfilment needs clarification",
+          explanation:
+            "The request asks for online ordering but does not state how fulfilment works.",
+          sourceReferences: [orderEvidence],
+          suggestedMitigations: [
+            "Ask the client to define the fulfilment process.",
+          ],
+          origin: "ai_generated" as const,
+          requiresHumanReview: true as const,
+        },
+      ],
     };
     const report = formatAnalysisQualityReview(qualityReview, output);
     const complete = formatCompleteAnalysis(
@@ -257,6 +271,16 @@ describe("analysis export formatting", () => {
     );
     expect(report).toContain("“place orders”");
     expect(report).toContain("deliverable-orders: Online ordering.");
+    expect(report).toContain("### Risk: Order fulfilment needs clarification");
+    expect(report).toContain(
+      "AI-generated suggestion; human review required. Mitigations are not client-confirmed decisions.",
+    );
+    expect(report).toContain(
+      "Suggested mitigations:\n- Ask the client to define the fulfilment process.",
+    );
+    expect(report).toContain(
+      "The request asks for online ordering but does not state how fulfilment works.",
+    );
     expect(complete).toContain("# AI Quality Report");
     expect(complete).toContain("source span");
     expect(complete).toContain("Potentially missed requirement");

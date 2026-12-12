@@ -140,7 +140,7 @@ test("migrates a legacy analysis database without changing or claiming its rows"
 
     assert.ok(columns.includes("user_id"));
     assert.equal(row.user_id, null);
-    assert.deepEqual(migrations, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.deepEqual(migrations, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert.equal(checklistCount, 0);
     assert.equal(reviewCount, 1);
     assert.equal(reviewEventCount, 0);
@@ -273,6 +273,375 @@ test("fresh schema enforces foreign keys, unique emails, and nullable legacy own
     assert.equal(
       database.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get()
         .count,
+      9,
+    );
+  } finally {
+    database.close();
+  }
+});
+
+test("migration 9 is recorded once and creates risk review tables, index, and immutable events", () => {
+  const database = new DatabaseSync(":memory:");
+
+  try {
+    migrateDatabase(database);
+
+    const migration = database
+      .prepare("SELECT name, applied_at FROM schema_migrations WHERE version = 9")
+      .get();
+    assert.ok(migration);
+    assert.equal(migration.name, "add-risk-finding-review-tracking");
+    assert.equal(typeof migration.applied_at, "string");
+    assert.equal(database.prepare("PRAGMA foreign_keys").get().foreign_keys, 1);
+    assert.equal(
+      database
+        .prepare(
+          "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('analysis_risk_finding_reviews', 'analysis_risk_finding_review_events')",
+        )
+        .get().count,
+      2,
+    );
+    assert.equal(
+      database
+        .prepare(
+          "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'index' AND name = 'analysis_risk_finding_review_events_history_idx'",
+        )
+        .get().count,
+      1,
+    );
+    assert.equal(
+      database
+        .prepare(
+          "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'trigger' AND name IN ('analysis_risk_finding_review_events_no_update', 'analysis_risk_finding_review_events_no_delete')",
+        )
+        .get().count,
+      2,
+    );
+
+    migrateDatabase(database);
+
+    assert.equal(
+      database
+        .prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 9")
+        .get().count,
+      1,
+    );
+    assert.equal(
+      database.prepare("SELECT applied_at FROM schema_migrations WHERE version = 9").get()
+        .applied_at,
+      migration.applied_at,
+    );
+  } finally {
+    database.close();
+  }
+});
+
+test("risk review tables enforce foreign keys, unique identities, and field checks", () => {
+  const database = new DatabaseSync(":memory:");
+
+  try {
+    migrateDatabase(database);
+    insertUser(
+      database,
+      "risk-owner",
+      "risk-owner@example.test",
+      "$argon2id$v=19$m=65536,t=3,p=4$salt$hash",
+    );
+    database
+      .prepare(
+        "INSERT INTO analyses (id, input_text, extraction_json, created_at, user_id) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        "risk-analysis",
+        "Original request",
+        '{"candidates":[]}',
+        "2026-01-01T00:00:00.000Z",
+        "risk-owner",
+      );
+
+    const review = {
+      analysisId: "risk-analysis",
+      riskFindingId: "risk-1",
+      findingFingerprint: "a".repeat(64),
+      status: "accepted",
+      ownerNote: "Reviewed by the owner.",
+      updatedByUserId: "risk-owner",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+    };
+    const insertReview = database.prepare(`
+      INSERT INTO analysis_risk_finding_reviews
+        (analysis_id, risk_finding_id, finding_fingerprint, status,
+         owner_note, updated_by_user_id, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertReviewRow = (overrides = {}) => {
+      const row = { ...review, ...overrides };
+      return insertReview.run(
+        row.analysisId,
+        row.riskFindingId,
+        row.findingFingerprint,
+        row.status,
+        row.ownerNote,
+        row.updatedByUserId,
+        row.updatedAt,
+      );
+    };
+
+    insertReviewRow();
+    assert.throws(() => insertReviewRow(), /UNIQUE constraint failed/);
+    assert.throws(
+      () => insertReviewRow({ analysisId: "missing-analysis", riskFindingId: "risk-2" }),
+      /FOREIGN KEY constraint failed/,
+    );
+    assert.throws(
+      () => insertReviewRow({ riskFindingId: "   " }),
+      /CHECK constraint failed/,
+    );
+    assert.throws(
+      () => insertReviewRow({ riskFindingId: "r".repeat(65) }),
+      /CHECK constraint failed/,
+    );
+    assert.throws(
+      () => insertReviewRow({ findingFingerprint: "A".repeat(64) }),
+      /CHECK constraint failed/,
+    );
+    assert.throws(
+      () => insertReviewRow({ status: "pending" }),
+      /CHECK constraint failed/,
+    );
+    assert.throws(
+      () => insertReviewRow({ ownerNote: "x".repeat(2001) }),
+      /CHECK constraint failed/,
+    );
+    assert.throws(
+      () => insertReviewRow({ ownerNote: "  " }),
+      /CHECK constraint failed/,
+    );
+    assert.throws(
+      () =>
+        insertReviewRow({
+          riskFindingId: "risk-missing-actor",
+          updatedByUserId: "missing-user",
+        }),
+      /FOREIGN KEY constraint failed/,
+    );
+    assert.throws(
+      () =>
+        insertReviewRow({
+          riskFindingId: "risk-invalid-time",
+          updatedAt: "not-a-date",
+        }),
+      /CHECK constraint failed/,
+    );
+
+    const event = {
+      id: "risk-event-1",
+      analysisId: review.analysisId,
+      riskFindingId: review.riskFindingId,
+      findingFingerprint: review.findingFingerprint,
+      actorUserId: "risk-owner",
+      occurredAt: "2026-01-02T00:00:00.000Z",
+      beforeStatus: null,
+      afterStatus: "accepted",
+      beforeOwnerNote: null,
+      afterOwnerNote: review.ownerNote,
+    };
+    const insertEvent = database.prepare(`
+      INSERT INTO analysis_risk_finding_review_events
+        (id, analysis_id, risk_finding_id, finding_fingerprint, actor_user_id,
+         occurred_at, before_status, after_status, before_owner_note, after_owner_note)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertEventRow = (overrides = {}) => {
+      const row = { ...event, ...overrides };
+      return insertEvent.run(
+        row.id,
+        row.analysisId,
+        row.riskFindingId,
+        row.findingFingerprint,
+        row.actorUserId,
+        row.occurredAt,
+        row.beforeStatus,
+        row.afterStatus,
+        row.beforeOwnerNote,
+        row.afterOwnerNote,
+      );
+    };
+
+    insertEventRow();
+    assert.throws(
+      () => insertEventRow({ id: "missing-review-event", riskFindingId: "missing-risk" }),
+      /FOREIGN KEY constraint failed/,
+    );
+    assert.throws(
+      () => insertEventRow({ id: "invalid-event-status", afterStatus: "pending" }),
+      /CHECK constraint failed/,
+    );
+    assert.throws(
+      () =>
+        insertEventRow({
+          id: "invalid-initial-note",
+          beforeOwnerNote: "Cannot have a previous note without a previous decision.",
+        }),
+      /CHECK constraint failed/,
+    );
+    assert.throws(
+      () =>
+        database
+          .prepare(
+            "UPDATE analysis_risk_finding_review_events SET after_status = 'rejected' WHERE id = ?",
+          )
+          .run(event.id),
+      /append-only/,
+    );
+    assert.throws(
+      () =>
+        database
+          .prepare(
+            "DELETE FROM analysis_risk_finding_review_events WHERE id = ?",
+          )
+          .run(event.id),
+      /append-only/,
+    );
+    assert.deepEqual(database.prepare("PRAGMA foreign_key_check").all(), []);
+
+    database
+      .prepare("DELETE FROM analyses WHERE id = ?")
+      .run(review.analysisId);
+    assert.equal(
+      database
+        .prepare("SELECT COUNT(*) AS count FROM analysis_risk_finding_review_events")
+        .get().count,
+      0,
+    );
+  } finally {
+    database.close();
+  }
+});
+
+test("migration 9 preserves existing users, analyses, review events, and extraction JSON", () => {
+  const database = new DatabaseSync(":memory:");
+
+  try {
+    migrateDatabase(database);
+    database.exec(`
+      DROP TRIGGER analysis_risk_finding_review_events_no_update;
+      DROP TRIGGER analysis_risk_finding_review_events_no_delete;
+      DROP TABLE analysis_risk_finding_review_events;
+      DROP TABLE analysis_risk_finding_reviews;
+      DELETE FROM schema_migrations WHERE version = 9;
+    `);
+
+    insertUser(
+      database,
+      "preserved-user",
+      "preserved@example.test",
+      "$argon2id$v=19$m=65536,t=3,p=4$salt$hash",
+    );
+    const extractionJson = '{ "candidates": [], "legacy": true }';
+    database
+      .prepare(
+        "INSERT INTO analyses (id, input_text, extraction_json, created_at, user_id) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        "preserved-analysis",
+        "Existing request",
+        extractionJson,
+        "2026-02-01T00:00:00.000Z",
+        "preserved-user",
+      );
+    database
+      .prepare(
+        `INSERT INTO analysis_review_events
+           (id, analysis_id, candidate_temporary_id, actor_user_id, occurred_at,
+            event_type, before_status, after_status, before_description, after_description)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        "preserved-review-event",
+        "preserved-analysis",
+        "candidate-1",
+        "preserved-user",
+        "2026-02-02T00:00:00.000Z",
+        "status_changed",
+        "pending",
+        "accepted",
+        null,
+        null,
+      );
+
+    const before = {
+      users: database.prepare("SELECT * FROM users").all(),
+      analyses: database.prepare("SELECT * FROM analyses").all(),
+      reviewEvents: database
+        .prepare("SELECT * FROM analysis_review_events")
+        .all(),
+    };
+
+    migrateDatabase(database);
+
+    const after = {
+      users: database.prepare("SELECT * FROM users").all(),
+      analyses: database.prepare("SELECT * FROM analyses").all(),
+      reviewEvents: database
+        .prepare("SELECT * FROM analysis_review_events")
+        .all(),
+    };
+    assert.deepEqual(after, before);
+    assert.equal(after.analyses[0].extraction_json, extractionJson);
+    assert.equal(
+      database
+        .prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 9")
+        .get().count,
+      1,
+    );
+  } finally {
+    database.close();
+  }
+});
+
+test("migration 9 rolls back all schema changes when migration recording fails", () => {
+  const database = new DatabaseSync(":memory:");
+
+  try {
+    migrateDatabase(database);
+    database.exec(`
+      DROP TRIGGER analysis_risk_finding_review_events_no_update;
+      DROP TRIGGER analysis_risk_finding_review_events_no_delete;
+      DROP TABLE analysis_risk_finding_review_events;
+      DROP TABLE analysis_risk_finding_reviews;
+      DELETE FROM schema_migrations WHERE version = 9;
+      CREATE TRIGGER fail_risk_review_migration_record
+        BEFORE INSERT ON schema_migrations
+        WHEN NEW.version = 9
+      BEGIN
+        SELECT RAISE(ABORT, 'forced migration recording failure');
+      END;
+    `);
+
+    assert.throws(
+      () => migrateDatabase(database),
+      /forced migration recording failure/,
+    );
+    assert.equal(
+      database
+        .prepare(
+          "SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 9",
+        )
+        .get().count,
+      0,
+    );
+    assert.equal(
+      database
+        .prepare(
+          "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('analysis_risk_finding_reviews', 'analysis_risk_finding_review_events')",
+        )
+        .get().count,
+      0,
+    );
+    assert.equal(
+      database.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get()
+        .count,
       8,
     );
   } finally {
@@ -326,6 +695,9 @@ test("migration 8 adds persistent reset rate limits without changing version 7 u
         "2099-01-01T00:00:00.000Z",
       );
     versionSevenDatabase.exec(`
+      DROP TABLE analysis_risk_finding_review_events;
+      DROP TABLE analysis_risk_finding_reviews;
+      DELETE FROM schema_migrations WHERE version = 9;
       DROP TABLE password_reset_rate_limits;
       DELETE FROM schema_migrations WHERE version = 8;
     `);
@@ -354,7 +726,7 @@ test("migration 8 adds persistent reset rate limits without changing version 7 u
       .get().count;
     upgradedDatabase.close();
 
-    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert.equal(preservedRows.users.length, 1);
     assert.equal(preservedRows.sessions.length, 1);
     assert.equal(preservedRows.analyses[0].id, "preserved-analysis");

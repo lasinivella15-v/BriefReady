@@ -1,5 +1,9 @@
-import type { RequestHandler } from "express";
-import type { AnalysisRepository } from "../repositories/analysis.repository.js";
+import type { NextFunction, Request, RequestHandler } from "express";
+import {
+  InvalidRiskFindingHistoryQueryError,
+  StaleRiskFindingReviewError,
+  type AnalysisRepository,
+} from "../repositories/analysis.repository.js";
 import { analysisRequestSchema } from "../schemas/analysis.schema.js";
 import {
   deliverableChecklistUpdateSchema,
@@ -15,8 +19,94 @@ import {
   ownerClarificationResponseReviewSchema,
 } from "../schemas/review.schema.js";
 import { analysisHistoryQuerySchema } from "../schemas/analysis-history.schema.js";
+import {
+  riskFindingDecisionHistoryQuerySchema,
+  riskFindingDecisionRequestSchema,
+  riskFindingRouteParamsSchema,
+  riskFindingReviewNoteRequestSchema,
+} from "../schemas/risk-finding-review.schema.js";
 import type { AnalysisService } from "../services/analysis.service.js";
 import { ApiError } from "../utils/api-error.js";
+
+function parseRiskFindingRouteParams(
+  request: Request,
+  next: NextFunction,
+): { analysisId: string; riskFindingId: string } | null {
+  const parsed = riskFindingRouteParamsSchema.safeParse({
+    analysisId: request.params.analysisId,
+    riskFindingId: request.params.riskFindingId,
+  });
+  if (!parsed.success) {
+    next(
+      new ApiError(
+        400,
+        "INVALID_RISK_FINDING_ROUTE",
+        "Analysis and risk finding identifiers are invalid.",
+        parsed.error.issues.map((issue) => ({
+          path: issue.path.join("."),
+          message: issue.message,
+        })),
+      ),
+    );
+    return null;
+  }
+  return parsed.data;
+}
+
+function getOwnedRiskFindingError(
+  analysisRepository: AnalysisRepository,
+  analysisId: string,
+  riskFindingId: string,
+  userId: string,
+): ApiError | null {
+  const analysis = analysisRepository.getByIdForUser(analysisId, userId);
+  if (!analysis) {
+    return new ApiError(
+      404,
+      "ANALYSIS_NOT_FOUND",
+      "The requested analysis could not be found.",
+    );
+  }
+  if (
+    !analysis.extraction.qualityReview?.risks?.some(
+      (risk) => risk.id === riskFindingId,
+    )
+  ) {
+    return new ApiError(
+      404,
+      "RISK_FINDING_NOT_FOUND",
+      "The requested risk finding could not be found.",
+    );
+  }
+  return null;
+}
+
+function forwardRiskFindingReviewError(
+  error: unknown,
+  next: NextFunction,
+): void {
+  if (error instanceof InvalidRiskFindingHistoryQueryError) {
+    next(
+      new ApiError(
+        400,
+        "INVALID_RISK_FINDING_HISTORY_QUERY",
+        "Risk finding history pagination values are invalid.",
+      ),
+    );
+    return;
+  }
+  if (error instanceof StaleRiskFindingReviewError) {
+    next(
+      new ApiError(
+        409,
+        "STALE_RISK_FINDING_REVIEW",
+        "The risk finding has changed since its review was recorded.",
+      ),
+    );
+    return;
+  }
+  next(error);
+}
 
 export function createAnalysisController(
   analysisService: AnalysisService,
@@ -250,6 +340,248 @@ export function createReviewHistoryController(
       response.status(200).json(history);
     } catch (error) {
       next(error);
+    }
+  };
+}
+
+export function createRiskFindingDecisionController(
+  analysisRepository: AnalysisRepository,
+): RequestHandler {
+  return (request, response, next) => {
+    const userId = request.auth?.user.id;
+    if (!userId) {
+      next(new ApiError(401, "UNAUTHENTICATED", "A valid session is required."));
+      return;
+    }
+
+    const params = parseRiskFindingRouteParams(request, next);
+    if (!params) {
+      return;
+    }
+    const parsedBody = riskFindingDecisionRequestSchema.safeParse(request.body);
+    if (!parsedBody.success) {
+      next(
+        new ApiError(
+          400,
+          "INVALID_RISK_FINDING_DECISION",
+          "Risk finding decision status or owner note is invalid.",
+          parsedBody.error.issues.map((issue) => ({
+            path: issue.path.join("."),
+            message: issue.message,
+          })),
+        ),
+      );
+      return;
+    }
+
+    try {
+      const accessError = getOwnedRiskFindingError(
+        analysisRepository,
+        params.analysisId,
+        params.riskFindingId,
+        userId,
+      );
+      if (accessError) {
+        next(accessError);
+        return;
+      }
+
+      const result = analysisRepository.upsertRiskFindingDecisionForUser(
+        params.analysisId,
+        params.riskFindingId,
+        userId,
+        parsedBody.data.status,
+        parsedBody.data.ownerNote,
+      );
+      if (!result) {
+        next(
+          new ApiError(
+            404,
+            "RISK_FINDING_NOT_FOUND",
+            "The requested risk finding could not be found.",
+          ),
+        );
+        return;
+      }
+      response.status(200).json(result);
+    } catch (error) {
+      forwardRiskFindingReviewError(error, next);
+    }
+  };
+}
+
+export function createGetRiskFindingDecisionController(
+  analysisRepository: AnalysisRepository,
+): RequestHandler {
+  return (request, response, next) => {
+    const userId = request.auth?.user.id;
+    if (!userId) {
+      next(new ApiError(401, "UNAUTHENTICATED", "A valid session is required."));
+      return;
+    }
+
+    const params = parseRiskFindingRouteParams(request, next);
+    if (!params) {
+      return;
+    }
+
+    try {
+      const accessError = getOwnedRiskFindingError(
+        analysisRepository,
+        params.analysisId,
+        params.riskFindingId,
+        userId,
+      );
+      if (accessError) {
+        next(accessError);
+        return;
+      }
+
+      const decision = analysisRepository.getRiskFindingDecisionForUser(
+        params.analysisId,
+        params.riskFindingId,
+        userId,
+      );
+      response.status(200).json({ decision });
+    } catch (error) {
+      forwardRiskFindingReviewError(error, next);
+    }
+  };
+}
+
+export function createRiskFindingDecisionHistoryController(
+  analysisRepository: AnalysisRepository,
+): RequestHandler {
+  return (request, response, next) => {
+    const userId = request.auth?.user.id;
+    if (!userId) {
+      next(new ApiError(401, "UNAUTHENTICATED", "A valid session is required."));
+      return;
+    }
+
+    const params = parseRiskFindingRouteParams(request, next);
+    if (!params) {
+      return;
+    }
+    const parsedQuery = riskFindingDecisionHistoryQuerySchema.safeParse({
+      limit: request.query.limit,
+      cursor: request.query.cursor,
+    });
+    if (!parsedQuery.success) {
+      next(
+        new ApiError(
+          400,
+          "INVALID_RISK_FINDING_HISTORY_QUERY",
+          "Risk finding history pagination values are invalid.",
+          parsedQuery.error.issues.map((issue) => ({
+            path: issue.path.join("."),
+            message: issue.message,
+          })),
+        ),
+      );
+      return;
+    }
+
+    try {
+      const accessError = getOwnedRiskFindingError(
+        analysisRepository,
+        params.analysisId,
+        params.riskFindingId,
+        userId,
+      );
+      if (accessError) {
+        next(accessError);
+        return;
+      }
+
+      const history =
+        analysisRepository.getRiskFindingDecisionHistoryForUser(
+          params.analysisId,
+          params.riskFindingId,
+          userId,
+          parsedQuery.data.limit,
+          parsedQuery.data.cursor,
+        );
+      if (!history) {
+        next(
+          new ApiError(
+            404,
+            "RISK_FINDING_NOT_FOUND",
+            "The requested risk finding could not be found.",
+          ),
+        );
+        return;
+      }
+      response.status(200).json(history);
+    } catch (error) {
+      forwardRiskFindingReviewError(error, next);
+    }
+  };
+}
+
+export function createRiskFindingReviewNoteController(
+  analysisRepository: AnalysisRepository,
+): RequestHandler {
+  return (request, response, next) => {
+    const userId = request.auth?.user.id;
+    if (!userId) {
+      next(new ApiError(401, "UNAUTHENTICATED", "A valid session is required."));
+      return;
+    }
+
+    const params = parseRiskFindingRouteParams(request, next);
+    if (!params) {
+      return;
+    }
+    const parsedBody = riskFindingReviewNoteRequestSchema.safeParse(
+      request.body,
+    );
+    if (!parsedBody.success) {
+      next(
+        new ApiError(
+          400,
+          "INVALID_RISK_FINDING_REVIEW_NOTE",
+          "Risk finding review note is invalid.",
+          parsedBody.error.issues.map((issue) => ({
+            path: issue.path.join("."),
+            message: issue.message,
+          })),
+        ),
+      );
+      return;
+    }
+
+    try {
+      const accessError = getOwnedRiskFindingError(
+        analysisRepository,
+        params.analysisId,
+        params.riskFindingId,
+        userId,
+      );
+      if (accessError) {
+        next(accessError);
+        return;
+      }
+
+      const result = analysisRepository.updateRiskFindingReviewNoteForUser(
+        params.analysisId,
+        params.riskFindingId,
+        userId,
+        parsedBody.data.ownerNote,
+      );
+      if (!result) {
+        next(
+          new ApiError(
+            404,
+            "RISK_FINDING_DECISION_NOT_FOUND",
+            "The risk finding does not have a decision to annotate.",
+          ),
+        );
+        return;
+      }
+      response.status(200).json(result);
+    } catch (error) {
+      forwardRiskFindingReviewError(error, next);
     }
   };
 }

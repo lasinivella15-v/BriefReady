@@ -315,17 +315,19 @@ function deriveQuotedSourcePositions(
         return candidate;
       }
 
-      const startPosition = originalInputText.indexOf(
+      const positions = getSourcePositions(
+        originalInputText,
         candidate.sourceQuotation,
+        candidate.startPosition,
+        candidate.endPosition,
       );
-      if (startPosition === -1) {
+      if (!positions) {
         return candidate;
       }
 
       return {
         ...candidate,
-        startPosition,
-        endPosition: startPosition + candidate.sourceQuotation.length,
+        ...positions,
       };
     }),
   };
@@ -347,6 +349,50 @@ function deriveQuotedSourcePositions(
   return derivedData;
 }
 
+function getSourcePositions(
+  originalInputText: string,
+  quotation: string,
+  proposedStartPosition: unknown,
+  proposedEndPosition: unknown,
+): { startPosition: number; endPosition: number } | null {
+  if (
+    typeof proposedStartPosition === "number" &&
+    typeof proposedEndPosition === "number" &&
+    Number.isInteger(proposedStartPosition) &&
+    Number.isInteger(proposedEndPosition) &&
+    proposedEndPosition > proposedStartPosition &&
+    originalInputText.slice(proposedStartPosition, proposedEndPosition) ===
+      quotation
+  ) {
+    return {
+      startPosition: proposedStartPosition,
+      endPosition: proposedEndPosition,
+    };
+  }
+
+  if (quotation.length === 0) {
+    return null;
+  }
+
+  const firstPosition = originalInputText.indexOf(quotation);
+  if (firstPosition === -1) {
+    return null;
+  }
+
+  const nextPosition = originalInputText.indexOf(
+    quotation,
+    firstPosition + 1,
+  );
+  if (nextPosition !== -1) {
+    return null;
+  }
+
+  return {
+    startPosition: firstPosition,
+    endPosition: firstPosition + quotation.length,
+  };
+}
+
 function deriveAnalysisOutputSourcePositions(
   originalInputText: string,
   value: unknown,
@@ -362,14 +408,20 @@ function deriveAnalysisOutputSourcePositions(
   }
 
   if (typeof value.quotation === "string") {
-    const startPosition = originalInputText.indexOf(value.quotation);
-    if (startPosition !== -1) {
+    const positions = getSourcePositions(
+      originalInputText,
+      value.quotation,
+      value.startPosition,
+      value.endPosition,
+    );
+    if (positions) {
       return {
         ...value,
-        startPosition,
-        endPosition: startPosition + value.quotation.length,
+        ...positions,
       };
     }
+
+    return value;
   }
 
   return Object.fromEntries(

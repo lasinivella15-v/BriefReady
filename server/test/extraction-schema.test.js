@@ -86,6 +86,30 @@ function createAnalysisOutput(overrides = {}) {
   };
 }
 
+function createRiskFinding(overrides = {}) {
+  const quotation = "registered email address";
+  const startPosition = originalInputText.indexOf(quotation);
+  return {
+    id: "risk-1",
+    title: "Password reset delivery depends on email access",
+    explanation:
+      "The reset flow depends on access to the user's registered email address.",
+    sourceReferences: [
+      {
+        quotation,
+        startPosition,
+        endPosition: startPosition + quotation.length,
+      },
+    ],
+    suggestedMitigations: [
+      "Confirm an alternative recovery process with the project owner.",
+    ],
+    origin: "ai_generated",
+    requiresHumanReview: true,
+    ...overrides,
+  };
+}
+
 function createPersistedCandidate(overrides = {}) {
   return {
     ...createCandidate(),
@@ -282,12 +306,18 @@ test("Gemini full-response schema requires and validates the v1 analysis output"
   const validResponse = {
     candidates: [candidate],
     analysisOutput: createAnalysisOutput(),
-    qualityReview: { version: 1, findings: [] },
+    qualityReview: { version: 1, findings: [], risks: [] },
   };
 
   assert.equal(schema.safeParse(validResponse).success, true);
   assert.equal(
     "analysisOutput" in geminiAnalysisResponseJsonSchema.properties,
+    true,
+  );
+  assert.equal(
+    geminiAnalysisResponseJsonSchema.properties.qualityReview.required.includes(
+      "risks",
+    ),
     true,
   );
   assert.equal(
@@ -297,6 +327,13 @@ test("Gemini full-response schema requires and validates the v1 analysis output"
   const missingQualityReport = { ...validResponse };
   delete missingQualityReport.qualityReview;
   assert.equal(schema.safeParse(missingQualityReport).success, false);
+  assert.equal(
+    schema.safeParse({
+      ...validResponse,
+      qualityReview: { version: 1, findings: [] },
+    }).success,
+    false,
+  );
   assert.equal(
     schema.safeParse({
       ...validResponse,
@@ -333,7 +370,7 @@ test("Gemini output must classify each explicit functional and non-functional ca
   const incompleteResponse = {
     candidates: [createCandidate(), candidate],
     analysisOutput: output,
-    qualityReview: { version: 1, findings: [] },
+    qualityReview: { version: 1, findings: [], risks: [] },
   };
 
   assert.equal(schema.safeParse(incompleteResponse).success, false);
@@ -378,7 +415,7 @@ test("Gemini clarification questions cannot be duplicates", () => {
   const result = createValidatedGeminiAnalysisSchema(originalInputText).safeParse({
     candidates: [createCandidate()],
     analysisOutput,
-    qualityReview: { version: 1, findings: [] },
+    qualityReview: { version: 1, findings: [], risks: [] },
   });
 
   assert.equal(result.success, false);
@@ -449,4 +486,119 @@ test("quality findings require grounded evidence, valid links, and human review"
     }).success,
     false,
   );
+});
+
+test("accepts a complete evidence-backed AI risk finding", () => {
+  const schema = createValidatedPersistedExtractionSchema(originalInputText);
+  const risk = createRiskFinding();
+  const result = schema.safeParse({
+    candidates: [createPersistedCandidate()],
+    analysisOutput: createAnalysisOutput(),
+    qualityReview: {
+      version: 1,
+      findings: [],
+      risks: [risk],
+    },
+  });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(result.data.qualityReview.risks, [risk]);
+});
+
+test("risk IDs reject whitespace-only values without trimming valid IDs", () => {
+  const schema = createValidatedPersistedExtractionSchema(originalInputText);
+  const extraction = {
+    candidates: [createPersistedCandidate()],
+    analysisOutput: createAnalysisOutput(),
+    qualityReview: {
+      version: 1,
+      findings: [],
+      risks: [createRiskFinding({ id: "  risk-id  " })],
+    },
+  };
+  const accepted = schema.safeParse(extraction);
+
+  assert.equal(accepted.success, true);
+  assert.equal(accepted.data.qualityReview.risks[0].id, "  risk-id  ");
+  assert.equal(
+    schema.safeParse({
+      ...extraction,
+      qualityReview: {
+        ...extraction.qualityReview,
+        risks: [createRiskFinding({ id: " \t " })],
+      },
+    }).success,
+    false,
+  );
+});
+
+test("rejects risk evidence that is not an exact original-request range", () => {
+  const schema = createValidatedPersistedExtractionSchema(originalInputText);
+  const risk = createRiskFinding();
+  const invalidRisks = [
+    [
+      {
+        ...risk,
+        sourceReferences: [
+          { ...risk.sourceReferences[0], quotation: "invented source text" },
+        ],
+      },
+    ],
+    [
+      {
+        ...risk,
+        sourceReferences: [
+          { ...risk.sourceReferences[0], startPosition: 0 },
+        ],
+      },
+    ],
+    [{ ...risk, sourceReferences: [] }],
+  ];
+
+  for (const risks of invalidRisks) {
+    assert.equal(
+      schema.safeParse({
+        candidates: [createPersistedCandidate()],
+        analysisOutput: createAnalysisOutput(),
+        qualityReview: { version: 1, findings: [], risks },
+      }).success,
+      false,
+    );
+  }
+});
+
+test("rejects malformed or non-reviewable risk findings", () => {
+  const schema = createValidatedPersistedExtractionSchema(originalInputText);
+  const risk = createRiskFinding();
+  const invalidRisks = [
+    [{ ...risk, title: " " }],
+    [{ ...risk, suggestedMitigations: [] }],
+    [{ ...risk, origin: "client_confirmed" }],
+    [{ ...risk, requiresHumanReview: false }],
+    [{ ...risk, unexpected: true }],
+  ];
+
+  for (const risks of invalidRisks) {
+    assert.equal(
+      schema.safeParse({
+        candidates: [createPersistedCandidate()],
+        analysisOutput: createAnalysisOutput(),
+        qualityReview: { version: 1, findings: [], risks },
+      }).success,
+      false,
+    );
+  }
+});
+
+test("accepts existing quality reports without the optional risks array", () => {
+  const schema = createValidatedPersistedExtractionSchema(originalInputText);
+  const legacyReport = { version: 1, findings: [] };
+  const result = schema.safeParse({
+    candidates: [createPersistedCandidate()],
+    analysisOutput: createAnalysisOutput(),
+    qualityReview: legacyReport,
+  });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(result.data.qualityReview, legacyReport);
 });

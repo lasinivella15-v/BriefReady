@@ -467,6 +467,7 @@ export default function SavedAnalysisPage({
               qualityReview={analysis.extraction.qualityReview}
               output={analysis.extraction.analysisOutput}
               candidates={analysis.extraction.candidates}
+              analysisId={analysis.id}
             />
 
             <ClientCollaborationPanel

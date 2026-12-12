@@ -7,6 +7,10 @@ import {
   createLatestAnalysisController,
   createReviewUpdateController,
   createReviewHistoryController,
+  createRiskFindingDecisionController,
+  createGetRiskFindingDecisionController,
+  createRiskFindingDecisionHistoryController,
+  createRiskFindingReviewNoteController,
   createClientInvitationController,
   createListClientInvitationsController,
   createRevokeClientInvitationController,
@@ -50,6 +54,22 @@ export function createAnalysisRouter(
   analysisRouter.get(
     "/:analysisId/review/history",
     createReviewHistoryController(analysisRepository),
+  );
+  analysisRouter.put(
+    "/:analysisId/quality-review/risks/:riskFindingId/review",
+    createRiskFindingDecisionController(analysisRepository),
+  );
+  analysisRouter.get(
+    "/:analysisId/quality-review/risks/:riskFindingId/review",
+    createGetRiskFindingDecisionController(analysisRepository),
+  );
+  analysisRouter.patch(
+    "/:analysisId/quality-review/risks/:riskFindingId/review/note",
+    createRiskFindingReviewNoteController(analysisRepository),
+  );
+  analysisRouter.get(
+    "/:analysisId/quality-review/risks/:riskFindingId/review/history",
+    createRiskFindingDecisionHistoryController(analysisRepository),
   );
   analysisRouter.patch(
     "/:analysisId/deliverables/:deliverableId",

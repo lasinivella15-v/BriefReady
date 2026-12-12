@@ -24,7 +24,18 @@ export interface QualityFindingV1 {
   requiresHumanReview: true;
 }
 
+export interface RiskFindingV1 {
+  id: string;
+  title: string;
+  explanation: string;
+  sourceReferences: SourceEvidenceReference[];
+  suggestedMitigations: string[];
+  origin: "ai_generated";
+  requiresHumanReview: true;
+}
+
 export interface AnalysisQualityReviewV1 {
   version: 1;
   findings: QualityFindingV1[];
+  risks?: RiskFindingV1[];
 }
