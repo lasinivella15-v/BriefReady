@@ -462,6 +462,97 @@ describe("frontend authentication flow", () => {
     });
   });
 
+  describe("Privacy Notice", () => {
+    it("renders the public notice and footer link for signed-out visitors", async () => {
+      setPath("/privacy");
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === "/api/v1/auth/me") {
+          return jsonResponse({ error: { code: "UNAUTHENTICATED" } }, 401);
+        }
+        throw new Error(`Unexpected request: ${String(input)}`);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      render(<App />);
+
+      expect(
+        await screen.findByRole("heading", {
+          name: "Privacy Notice",
+          level: 1,
+        }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("heading", { name: "Information you provide" }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("heading", { name: "Retention and deletion" }),
+      ).toBeTruthy();
+      const sectionText = (name: string) =>
+        screen
+          .getByRole("region", { name })
+          .textContent?.replace(/\s+/g, " ") ?? "";
+      expect(sectionText("How analysis works")).toMatch(/store:\s*false/i);
+      expect(sectionText("How analysis works")).toMatch(
+        /does not guarantee Google.s retention or other handling practices/i,
+      );
+      expect(sectionText("What BriefReady stores")).toMatch(
+        /hashes client network addresses and submitted email addresses.*in-memory rate-limit buckets/i,
+      );
+      expect(sectionText("What BriefReady stores")).toMatch(
+        /raw addresses and email values are not stored in those buckets/i,
+      );
+      expect(sectionText("Security and its limits")).toMatch(
+        /owner-facing account and analysis access is authenticated and scoped to the owning account/i,
+      );
+      expect(sectionText("Security and its limits")).toMatch(
+        /clients can access limited clarification-portal functionality through valid invitation links/i,
+      );
+      expect(
+        screen.getByText(
+          /For privacy-related questions or concerns, please contact the administrator who provided you access to BriefReady\. No dedicated project privacy contact is currently published\./,
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("link", { name: "Privacy Notice" }),
+      ).toBeTruthy();
+    });
+
+    it("navigates to the notice from the unauthenticated footer", async () => {
+      setPath("/login");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          jsonResponse({ error: { code: "UNAUTHENTICATED" } }, 401),
+        ),
+      );
+      render(<App />);
+
+      await screen.findByRole("heading", { name: "Sign in to BriefReady" });
+      fireEvent.click(screen.getByRole("link", { name: "Privacy Notice" }));
+
+      expect(
+        await screen.findByRole("heading", {
+          name: "Privacy Notice",
+          level: 1,
+        }),
+      ).toBeTruthy();
+    });
+
+    it("shows the footer link and navigates to the notice when authenticated", async () => {
+      vi.stubGlobal("fetch", authenticatedFetch());
+      render(<App />);
+
+      await screen.findByRole("heading", { name: "Welcome back" });
+      fireEvent.click(screen.getByRole("link", { name: "Privacy Notice" }));
+
+      expect(
+        await screen.findByRole("heading", {
+          name: "Privacy Notice",
+          level: 1,
+        }),
+      ).toBeTruthy();
+    });
+  });
+
   it("collapses and expands the desktop sidebar with an accessible toggle", async () => {
     vi.stubGlobal("fetch", authenticatedFetch());
     render(<App />);

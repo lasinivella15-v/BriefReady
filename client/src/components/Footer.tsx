@@ -1,3 +1,8 @@
+import {
+  navigateTo,
+  shouldHandleClientNavigation,
+} from "../services/navigation";
+
 export default function Footer() {
   return (
     <footer className="border-t border-slate-200 bg-slate-100">
@@ -13,9 +18,24 @@ export default function Footer() {
             Turn informal requests into clearer project requirements.
           </p>
         </div>
-        <p className="text-xs text-slate-500">
-          &copy; {new Date().getFullYear()} BriefReady
-        </p>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <a
+            href="/privacy"
+            onClick={(event) => {
+              if (!shouldHandleClientNavigation(event)) {
+                return;
+              }
+              event.preventDefault();
+              navigateTo("/privacy");
+            }}
+            className="br-link text-sm"
+          >
+            Privacy Notice
+          </a>
+          <p className="text-xs text-slate-500">
+            &copy; {new Date().getFullYear()} BriefReady
+          </p>
+        </div>
       </div>
     </footer>
   );

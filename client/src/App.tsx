@@ -9,6 +9,7 @@ import SavedAnalysisPage from "./pages/SavedAnalysisPage";
 import { authenticationExpiredEvent } from "./services/authEvents";
 import { navigateTo, usePathname } from "./services/navigation";
 import ClientPortalPage from "./pages/ClientPortalPage";
+import PrivacyNoticePage from "./pages/PrivacyNoticePage";
 
 const LatestAnalysisJsonPage = import.meta.env.DEV
   ? lazy(() => import("./pages/LatestAnalysisJsonPage"))
@@ -35,6 +36,7 @@ function AppRoutes() {
   } = useAuth();
   const pathname = usePathname();
   const [sessionExpired, setSessionExpired] = useState(false);
+  const isPrivacyPath = pathname === "/privacy";
   const isAuthPath = pathname === "/login" || pathname === "/signup";
   const isPortalPath = /^\/portal\/[^/]+$/.test(pathname);
   const savedAnalysisMatch = pathname.match(/^\/analyses\/([^/]+)$/);
@@ -59,7 +61,12 @@ function AppRoutes() {
   }, []);
 
   useEffect(() => {
-    if (status === "unauthenticated" && !isAuthPath && !isPortalPath) {
+    if (
+      status === "unauthenticated" &&
+      !isAuthPath &&
+      !isPortalPath &&
+      !isPrivacyPath
+    ) {
       navigateTo("/login", true);
     } else if (
       status === "authenticated" &&
@@ -67,8 +74,15 @@ function AppRoutes() {
     ) {
       navigateTo("/", true);
     }
-  }, [status, isAuthPath, isPortalPath, pathname]);
+  }, [status, isAuthPath, isPortalPath, isPrivacyPath, pathname]);
 
+  if (isPrivacyPath) {
+    return (
+      <AppLayout>
+        <PrivacyNoticePage />
+      </AppLayout>
+    );
+  }
   if (clientPortalMatch) {
     return (
       <AppLayout>

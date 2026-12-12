@@ -72,6 +72,8 @@ interpretation is semantically correct.
   candidate decisions, and client clarification responses through the
   browser's print dialog. Invitation links and controls are excluded. Choose
   **Save as PDF** in the browser to create the file.
+- A public Privacy Notice explaining the information processed and stored,
+  third-party services used, actual deletion options, and security limitations.
 - Legacy candidate-only analyses remain supported: saved candidates can still be reviewed and edited, and missing v1 sections are not fabricated.
 
 ## Technology and architecture

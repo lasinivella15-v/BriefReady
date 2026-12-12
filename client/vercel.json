@@ -18,6 +18,10 @@
       "destination": "/index.html"
     },
     {
+      "source": "/privacy",
+      "destination": "/index.html"
+    },
+    {
       "source": "/analyses/:analysisId",
       "destination": "/index.html"
     },
