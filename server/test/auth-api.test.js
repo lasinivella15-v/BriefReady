@@ -155,6 +155,21 @@ test("signup rejects malformed email and passwords outside allowed length", asyn
   assert.equal(server.repository.getUserByEmail("person@example.test"), null);
 });
 
+test("signup rejects a new password shorter than 12 characters", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+
+  const response = await postJson(server.baseUrl, "signup", {
+    email: "person@example.test",
+    password: "legacy123",
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(body.error.code, "VALIDATION_ERROR");
+  assert.equal(server.repository.getUserByEmail("person@example.test"), null);
+});
+
 test("signup accepts a 12-character password without composition requirements", async (context) => {
   const server = await startAuthServer();
   context.after(() => server.close());
@@ -266,6 +281,34 @@ test("existing accounts with common passwords can still log in", async (context)
 
   assert.equal(response.status, 200);
   assert.equal(server.repository.getUserByEmail("person@example.test").id, "existing-user");
+});
+
+test("existing accounts with passwords shorter than 12 characters can log in without changing their hash", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+  const password = "legacy123";
+  const passwordHash = await new TestPasswordHasher().hash(password);
+  server.repository.createUser(
+    "short-password-user",
+    "person@example.test",
+    passwordHash,
+    new Date().toISOString(),
+  );
+
+  const response = await postJson(
+    server.baseUrl,
+    "login",
+    credentials("person@example.test", password),
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.user.id, "short-password-user");
+  assert.equal(getCookie(response).token.length, 64);
+  assert.equal(
+    server.repository.getUserByEmail("person@example.test").passwordHash,
+    passwordHash,
+  );
 });
 
 test("signup prevents duplicate email registrations case-insensitively", async (context) => {

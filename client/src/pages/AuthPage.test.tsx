@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AuthPage from "./AuthPage";
 
@@ -41,7 +47,7 @@ describe("signup password guidance", () => {
     expect(screen.getByRole("status").textContent).toContain("Strong");
   });
 
-  it("shows minimum-length validation before submitting", () => {
+  it("rejects new passwords shorter than 12 characters before submitting", () => {
     const onSubmit = vi.fn(async () => undefined);
     render(
       <AuthPage
@@ -66,5 +72,34 @@ describe("signup password guidance", () => {
       "Password must be between 12 and 128 characters.",
     );
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
+
+describe("existing-password login", () => {
+  it("submits an existing password shorter than 12 characters", async () => {
+    const onSubmit = vi.fn(async () => undefined);
+    render(
+      <AuthPage
+        mode="login"
+        onSwitchMode={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "person@example.test" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "legacy123" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        "person@example.test",
+        "legacy123",
+      );
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

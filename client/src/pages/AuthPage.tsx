@@ -40,7 +40,16 @@ function validateCredentials(
   ) {
     return { message: "Enter a valid email address.", field: "email" };
   }
-  if (password.length < 12 || password.length > 128) {
+  if (password.length === 0) {
+    return { message: "Enter your password.", field: "password" };
+  }
+  if (password.length > 128) {
+    return {
+      message: "Password must be 128 characters or fewer.",
+      field: "password",
+    };
+  }
+  if (mode === "signup" && password.length < 12) {
     return {
       message: "Password must be between 12 and 128 characters.",
       field: "password",
@@ -207,7 +216,7 @@ export default function AuthPage({
                   name="password"
                   type={isPasswordVisible ? "text" : "password"}
                   autoComplete={isSignup ? "new-password" : "current-password"}
-                  minLength={12}
+                  minLength={isSignup ? 12 : undefined}
                   maxLength={128}
                   required
                   value={password}
