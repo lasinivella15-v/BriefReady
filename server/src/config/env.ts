@@ -9,6 +9,18 @@ export const envSchema = z
     CLIENT_ORIGIN: z.string().url().default("http://localhost:5173"),
     GEMINI_API_KEY: z.string().min(1).optional(),
     GEMINI_MODEL: z.string().trim().min(1).default("gemini-3.5-flash-lite"),
+    ANALYSIS_RATE_LIMIT_MAX_REQUESTS: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(10_000)
+      .default(5),
+    ANALYSIS_RATE_LIMIT_WINDOW_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(86_400)
+      .default(900),
     DATABASE_PATH: z
       .string()
       .trim()

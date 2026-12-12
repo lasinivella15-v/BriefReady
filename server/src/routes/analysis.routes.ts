@@ -20,7 +20,11 @@ import {
 import {
   type AnalysisService,
 } from "../services/analysis.service.js";
-import { AnalysisRepository } from "../repositories/analysis.repository.js";
+import {
+  AnalysisRepository,
+  defaultAnalysisRateLimitConfig,
+  type AnalysisRateLimitConfig,
+} from "../repositories/analysis.repository.js";
 import type { AuthService } from "../services/auth.service.js";
 import { createRequireAuthentication } from "../middleware/require-authentication.js";
 
@@ -29,6 +33,7 @@ export function createAnalysisRouter(
   analysisRepository: AnalysisRepository,
   authService: AuthService,
   secureCookies: boolean,
+  rateLimitConfig: AnalysisRateLimitConfig = defaultAnalysisRateLimitConfig,
 ): Router {
   const analysisRouter = Router();
 
@@ -97,7 +102,11 @@ export function createAnalysisRouter(
   );
   analysisRouter.post(
     "/",
-    createAnalysisController(analysisService, analysisRepository),
+    createAnalysisController(
+      analysisService,
+      analysisRepository,
+      rateLimitConfig,
+    ),
   );
 
   return analysisRouter;

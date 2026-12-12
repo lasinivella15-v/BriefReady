@@ -11,6 +11,17 @@ test("Gemini model defaults to Flash-Lite and accepts an explicit override", () 
     envSchema.parse({ GEMINI_MODEL: "custom-model" }).GEMINI_MODEL,
     "custom-model",
   );
+  assert.equal(envSchema.parse({}).ANALYSIS_RATE_LIMIT_MAX_REQUESTS, 5);
+  assert.equal(envSchema.parse({}).ANALYSIS_RATE_LIMIT_WINDOW_SECONDS, 900);
+});
+
+test("analysis rate-limit settings must be positive bounded integers", () => {
+  assert.throws(() =>
+    envSchema.parse({ ANALYSIS_RATE_LIMIT_MAX_REQUESTS: "0" }),
+  );
+  assert.throws(() =>
+    envSchema.parse({ ANALYSIS_RATE_LIMIT_WINDOW_SECONDS: "1.5" }),
+  );
 });
 
 test("production environment requires a Gemini key, HTTPS origin, and absolute database path", () => {
@@ -59,6 +70,8 @@ test("production environment requires a Gemini key, HTTPS origin, and absolute d
       CLIENT_ORIGIN: "https://briefready.example",
       GEMINI_API_KEY: "test-key-not-used",
       GEMINI_MODEL: "gemini-3.5-flash-lite",
+      ANALYSIS_RATE_LIMIT_MAX_REQUESTS: 5,
+      ANALYSIS_RATE_LIMIT_WINDOW_SECONDS: 900,
       DATABASE_PATH: "/var/lib/briefready/briefready.sqlite",
     },
   );

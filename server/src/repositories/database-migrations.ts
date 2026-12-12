@@ -440,6 +440,39 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 11,
+    name: "add-analysis-rate-limits",
+    up(database) {
+      database.exec(`
+        CREATE TABLE analysis_rate_limit_counters (
+          user_id TEXT PRIMARY KEY NOT NULL
+            REFERENCES users(id) ON DELETE CASCADE,
+          window_start INTEGER NOT NULL CHECK (window_start >= 0),
+          request_count INTEGER NOT NULL CHECK (request_count > 0)
+        );
+
+        CREATE TABLE analysis_idempotency_claims (
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          key_hash TEXT NOT NULL
+            CHECK (
+              length(key_hash) = 64
+              AND key_hash NOT GLOB '*[^0-9a-f]*'
+            ),
+          request_fingerprint TEXT NOT NULL
+            CHECK (
+              length(request_fingerprint) = 64
+              AND request_fingerprint NOT GLOB '*[^0-9a-f]*'
+            ),
+          owner_token TEXT NOT NULL UNIQUE,
+          lease_expires_at INTEGER NOT NULL CHECK (lease_expires_at >= 0),
+          PRIMARY KEY (user_id, key_hash)
+        );
+        CREATE INDEX analysis_idempotency_claims_expiry_idx
+          ON analysis_idempotency_claims (lease_expires_at);
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync): void {
@@ -452,6 +485,7 @@ export function migrateDatabase(database: DatabaseSync): void {
     throw new Error("SQLite foreign-key enforcement could not be enabled.");
   }
 
+  database.exec("PRAGMA busy_timeout = 5000");
   database.exec("PRAGMA journal_mode = WAL");
   database.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (

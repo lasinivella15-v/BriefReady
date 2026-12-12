@@ -10,6 +10,7 @@ export class ApiError extends Error {
     message: string,
     public readonly details?: ApiErrorDetail[],
     public readonly diagnostic?: ApiErrorDiagnostic,
+    public readonly retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = "ApiError";

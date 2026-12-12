@@ -12,6 +12,7 @@ import { createAnalysisRouter } from "../dist/routes/analysis.routes.js";
 import { AnalysisRepository } from "../dist/repositories/analysis.repository.js";
 import { AuthRepository } from "../dist/repositories/auth.repository.js";
 import { AuthService } from "../dist/services/auth.service.js";
+import { ApiError } from "../dist/utils/api-error.js";
 import { createAuthRouter } from "../dist/routes/auth.routes.js";
 import {
   errorHandler,
@@ -129,6 +130,10 @@ function createRiskExtraction(
 
 async function startTestServer(
   analysisService,
+  rateLimitConfig = {
+    maxRequests: 10_000,
+    windowMs: 15 * 60 * 1000,
+  },
 ) {
   const directory = mkdtempSync(join(tmpdir(), "briefready-analysis-api-"));
   const databasePath = join(directory, "briefready.sqlite");
@@ -154,6 +159,7 @@ async function startTestServer(
       analysisRepository,
       authService,
       false,
+      rateLimitConfig,
     ),
   );
   app.use(
@@ -223,6 +229,20 @@ function postIdempotentAnalysis(server, cookie, inputText, idempotencyKey) {
     },
     body: JSON.stringify({ inputText }),
   });
+}
+
+function getRateLimitCount(server, userId) {
+  const database = new DatabaseSync(server.databasePath, { readOnly: true });
+  try {
+    const row = database
+      .prepare(
+        "SELECT request_count FROM analysis_rate_limit_counters WHERE user_id = ?",
+      )
+      .get(userId);
+    return row?.request_count ?? 0;
+  } finally {
+    database.close();
+  }
 }
 
 test("POST returns original input and a mocked extraction", async (context) => {
@@ -423,6 +443,359 @@ test("idempotent sequential retries return the saved result without duplicate re
     1,
   );
   database.close();
+  assert.equal(getRateLimitCount(server, user.id), 1);
+});
+
+test("analysis rate limit returns a consistent 429 and Retry-After header", async (context) => {
+  let analyzeCallCount = 0;
+  const server = await startTestServer(
+    async (requestText) => {
+      analyzeCallCount += 1;
+      return createRiskExtraction(requestText);
+    },
+    { maxRequests: 1, windowMs: 60_000 },
+  );
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+  const inputText = "Staff can export confidential customer records.";
+
+  const acceptedResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    "00000000-0000-4000-8000-000000000121",
+  );
+  const limitedResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    "00000000-0000-4000-8000-000000000122",
+  );
+  const limitedBody = await limitedResponse.json();
+  const retryAfter = limitedResponse.headers.get("retry-after");
+
+  assert.equal(acceptedResponse.status, 200);
+  assert.equal(limitedResponse.status, 429);
+  assert.deepEqual(limitedBody, {
+    error: {
+      code: "ANALYSIS_RATE_LIMITED",
+      message:
+        "You have reached the analysis limit. Please wait before trying again.",
+    },
+  });
+  assert.match(retryAfter, /^\d+$/);
+  assert.ok(Number(retryAfter) >= 1 && Number(retryAfter) <= 60);
+  assert.equal(analyzeCallCount, 1);
+  assert.equal(getRateLimitCount(server, user.id), 1);
+});
+
+test("analysis rate limiting uses the timestamp after acquiring the write lock", async (context) => {
+  let analyzeCallCount = 0;
+  const server = await startTestServer(
+    async (requestText) => {
+      analyzeCallCount += 1;
+      return createRiskExtraction(requestText);
+    },
+    { maxRequests: 1, windowMs: 60_000 },
+  );
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+  const database = server.analysisRepository.database;
+  const originalExec = database.exec.bind(database);
+  const originalNow = Date.now;
+  const originalAdmission =
+    server.analysisRepository.admitAnalysisRequest.bind(
+      server.analysisRepository,
+    );
+  const previousWindowTimestamp = 119_999;
+  const acquiredLockTimestamp = 120_500;
+  const acquiredWindowStart = 120_000;
+
+  database
+    .prepare(
+      `INSERT INTO analysis_rate_limit_counters
+         (user_id, window_start, request_count)
+       VALUES (?, ?, 1)`,
+    )
+    .run(user.id, acquiredWindowStart);
+
+  let simulatedNow = previousWindowTimestamp;
+  database.exec = (statement) => {
+    const result = originalExec(statement);
+    if (statement === "BEGIN IMMEDIATE") {
+      simulatedNow = acquiredLockTimestamp;
+    }
+    return result;
+  };
+  server.analysisRepository.admitAnalysisRequest = (...args) => {
+    simulatedNow = previousWindowTimestamp;
+    Date.now = () => simulatedNow;
+    try {
+      return originalAdmission(...args);
+    } finally {
+      Date.now = originalNow;
+    }
+  };
+
+  try {
+    const response = await postIdempotentAnalysis(
+      server,
+      cookie,
+      "Staff can export confidential customer records.",
+    );
+
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get("retry-after"), "60");
+    assert.equal(analyzeCallCount, 0);
+    assert.equal(getRateLimitCount(server, user.id), 1);
+  } finally {
+    Date.now = originalNow;
+    database.exec = originalExec;
+    server.analysisRepository.admitAnalysisRequest = originalAdmission;
+  }
+});
+
+test("analysis rate limits are independent for authenticated users", async (context) => {
+  const server = await startTestServer(
+    async (requestText) => createRiskExtraction(requestText),
+    { maxRequests: 1, windowMs: 60_000 },
+  );
+  context.after(() => server.close());
+  const firstUser = await createUserSession(server, "limit-one@example.test");
+  const secondUser = await createUserSession(server, "limit-two@example.test");
+  const inputText = "Staff can export confidential customer records.";
+
+  const firstAccepted = await postIdempotentAnalysis(
+    server,
+    firstUser.cookie,
+    inputText,
+    "00000000-0000-4000-8000-000000000123",
+  );
+  const firstLimited = await postIdempotentAnalysis(
+    server,
+    firstUser.cookie,
+    inputText,
+    "00000000-0000-4000-8000-000000000124",
+  );
+  const secondAccepted = await postIdempotentAnalysis(
+    server,
+    secondUser.cookie,
+    inputText,
+    "00000000-0000-4000-8000-000000000123",
+  );
+
+  assert.equal(firstAccepted.status, 200);
+  assert.equal(firstLimited.status, 429);
+  assert.equal(secondAccepted.status, 200);
+  assert.equal(getRateLimitCount(server, firstUser.user.id), 1);
+  assert.equal(getRateLimitCount(server, secondUser.user.id), 1);
+});
+
+test("completed idempotent replay bypasses the limit and changed input does not consume allowance", async (context) => {
+  const server = await startTestServer(
+    async (requestText) => createRiskExtraction(requestText),
+    { maxRequests: 2, windowMs: 60_000 },
+  );
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+  const key = "00000000-0000-4000-8000-000000000125";
+  const inputText = "Staff can export confidential customer records.";
+
+  const first = await postIdempotentAnalysis(server, cookie, inputText, key);
+  const firstBody = await first.json();
+  const replay = await postIdempotentAnalysis(server, cookie, inputText, key);
+  const replayBody = await replay.json();
+  const changed = await postIdempotentAnalysis(
+    server,
+    cookie,
+    "Staff can archive confidential customer records.",
+    key,
+  );
+  const changedBody = await changed.json();
+  const secondNewRequest = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    "00000000-0000-4000-8000-000000000126",
+  );
+  const finalNewRequest = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    "00000000-0000-4000-8000-000000000127",
+  );
+
+  assert.equal(first.status, 200);
+  assert.equal(replay.status, 200);
+  assert.equal(replayBody.id, firstBody.id);
+  assert.equal(changed.status, 409);
+  assert.equal(changedBody.error.code, "IDEMPOTENCY_KEY_REUSED");
+  assert.equal(secondNewRequest.status, 200);
+  assert.equal(finalNewRequest.status, 429);
+  assert.equal(getRateLimitCount(server, user.id), 2);
+});
+
+test("keyless analysis requests each consume an allowance", async (context) => {
+  let analyzeCallCount = 0;
+  const server = await startTestServer(
+    async (requestText) => {
+      analyzeCallCount += 1;
+      return createRiskExtraction(requestText);
+    },
+    { maxRequests: 1, windowMs: 60_000 },
+  );
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+  const inputText = "Staff can export confidential customer records.";
+
+  const first = await postIdempotentAnalysis(server, cookie, inputText);
+  const second = await postIdempotentAnalysis(server, cookie, inputText);
+
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 429);
+  assert.equal(analyzeCallCount, 1);
+  assert.equal(getRateLimitCount(server, user.id), 1);
+});
+
+test("concurrent new requests cannot both consume the final allowance", async (context) => {
+  let analyzeCallCount = 0;
+  let releaseAnalysis;
+  let signalAnalysisStarted;
+  const analysisGate = new Promise((resolve) => {
+    releaseAnalysis = resolve;
+  });
+  const analysisStarted = new Promise((resolve) => {
+    signalAnalysisStarted = resolve;
+  });
+  const server = await startTestServer(async (requestText) => {
+    analyzeCallCount += 1;
+    signalAnalysisStarted();
+    await analysisGate;
+    return createRiskExtraction(requestText);
+  }, { maxRequests: 1, windowMs: 60_000 });
+  context.after(async () => {
+    releaseAnalysis();
+    await server.close();
+  });
+  const { cookie, user } = await createUserSession(server);
+  const inputText = "Staff can export confidential customer records.";
+  const firstResponsePromise = postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    "00000000-0000-4000-8000-000000000128",
+  );
+
+  await analysisStarted;
+  const competingResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    "00000000-0000-4000-8000-000000000129",
+  );
+  releaseAnalysis();
+  const firstResponse = await firstResponsePromise;
+
+  assert.equal(firstResponse.status, 200);
+  assert.equal(competingResponse.status, 429);
+  assert.equal(analyzeCallCount, 1);
+  assert.equal(getRateLimitCount(server, user.id), 1);
+});
+
+test("failed analysis consumes an allowance and can be retried with the same key", async (context) => {
+  let analyzeCallCount = 0;
+  const server = await startTestServer(
+    async (requestText) => {
+      analyzeCallCount += 1;
+      if (analyzeCallCount === 1) {
+        throw new ApiError(
+          502,
+          "GEMINI_REQUEST_FAILED",
+          "The requirement extraction service could not complete the request.",
+        );
+      }
+      return createRiskExtraction(requestText);
+    },
+    { maxRequests: 2, windowMs: 60_000 },
+  );
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+  const inputText = "Staff can export confidential customer records.";
+  const idempotencyKey = "00000000-0000-4000-8000-000000000130";
+
+  const failedResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    idempotencyKey,
+  );
+  const retryResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    idempotencyKey,
+  );
+
+  assert.equal(failedResponse.status, 502);
+  assert.equal(retryResponse.status, 200);
+  assert.equal(analyzeCallCount, 2);
+  assert.equal(getRateLimitCount(server, user.id), 2);
+});
+
+test("persistence rollback and claim cleanup do not refund an allowance", async (context) => {
+  const server = await startTestServer(
+    async (requestText) => createRiskExtraction(requestText),
+    { maxRequests: 2, windowMs: 60_000 },
+  );
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+  const inputText = "Staff can export confidential customer records.";
+  const idempotencyKey = "00000000-0000-4000-8000-000000000132";
+  const database = new DatabaseSync(server.databasePath);
+  database.exec(`
+    CREATE TRIGGER fail_analysis_review_item_insert
+    BEFORE INSERT ON analysis_review_items
+    BEGIN
+      SELECT RAISE(ABORT, 'forced analysis persistence failure');
+    END;
+  `);
+
+  try {
+    const failedResponse = await postIdempotentAnalysis(
+      server,
+      cookie,
+      inputText,
+      idempotencyKey,
+    );
+
+    assert.equal(failedResponse.status, 500);
+    assert.equal(getRateLimitCount(server, user.id), 1);
+    assert.equal(
+      database
+        .prepare("SELECT COUNT(*) AS count FROM analyses WHERE user_id = ?")
+        .get(user.id).count,
+      0,
+    );
+    assert.equal(
+      database
+        .prepare("SELECT COUNT(*) AS count FROM analysis_idempotency_claims")
+        .get().count,
+      0,
+    );
+  } finally {
+    database.exec("DROP TRIGGER IF EXISTS fail_analysis_review_item_insert");
+    database.close();
+  }
+
+  const retryResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    idempotencyKey,
+  );
+
+  assert.equal(retryResponse.status, 200);
+  assert.equal(getRateLimitCount(server, user.id), 2);
 });
 
 test("idempotency keys reject changed input without exposing a different result", async (context) => {
@@ -526,29 +899,33 @@ test("concurrent same-key requests persist one analysis and return the same resu
     "Staff can export reports containing confidential customer records.";
   let analyzeCallCount = 0;
   let releaseAnalysis;
-  let signalBothAnalyzing;
+  let signalAnalysisStarted;
   const analysisGate = new Promise((resolve) => {
     releaseAnalysis = resolve;
   });
-  const bothAnalyzing = new Promise((resolve) => {
-    signalBothAnalyzing = resolve;
+  const analysisStarted = new Promise((resolve) => {
+    signalAnalysisStarted = resolve;
   });
   const server = await startTestServer(async (requestText) => {
     analyzeCallCount += 1;
-    if (analyzeCallCount === 2) {
-      signalBothAnalyzing();
+    if (analyzeCallCount === 1) {
+      signalAnalysisStarted();
     }
     await analysisGate;
     return createRiskExtraction(requestText);
+  }, { maxRequests: 1, windowMs: 60_000 });
+  context.after(async () => {
+    releaseAnalysis();
+    await server.close();
   });
-  context.after(() => server.close());
   const { cookie, user } = await createUserSession(server);
   const idempotencyKey = "00000000-0000-4000-8000-000000000104";
   const responsesPromise = Promise.all([
     postIdempotentAnalysis(server, cookie, inputText, idempotencyKey),
     postIdempotentAnalysis(server, cookie, inputText, idempotencyKey),
   ]);
-  await bothAnalyzing;
+  await analysisStarted;
+  await new Promise((resolve) => setTimeout(resolve, 50));
   releaseAnalysis();
   const responses = await responsesPromise;
   const bodies = await Promise.all(responses.map((response) => response.json()));
@@ -558,7 +935,8 @@ test("concurrent same-key requests persist one analysis and return the same resu
     [200, 200],
   );
   assert.equal(bodies[0].id, bodies[1].id);
-  assert.equal(analyzeCallCount, 2);
+  assert.equal(analyzeCallCount, 1);
+  assert.equal(getRateLimitCount(server, user.id), 1);
 
   const database = new DatabaseSync(server.databasePath);
   assert.equal(

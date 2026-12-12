@@ -140,7 +140,7 @@ test("migrates a legacy analysis database without changing or claiming its rows"
 
     assert.ok(columns.includes("user_id"));
     assert.equal(row.user_id, null);
-    assert.deepEqual(migrations, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert.deepEqual(migrations, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     assert.equal(checklistCount, 0);
     assert.equal(reviewCount, 1);
     assert.equal(reviewEventCount, 0);
@@ -273,7 +273,7 @@ test("fresh schema enforces foreign keys, unique emails, and nullable legacy own
     assert.equal(
       database.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get()
         .count,
-      10,
+      11,
     );
   } finally {
     database.close();
@@ -441,6 +441,99 @@ test("migration 10 stores idempotency records with user-scoped unique keys", () 
     assert.deepEqual(database.prepare("PRAGMA foreign_key_check").all(), []);
   } finally {
     database.close();
+  }
+});
+
+test("migration 11 adds rate-limit storage without changing existing records", () => {
+  const directory = mkdtempSync(join(tmpdir(), "briefready-rate-limit-migration-"));
+  const databasePath = join(directory, "briefready.sqlite");
+  let repository;
+
+  try {
+    const versionTenDatabase = new DatabaseSync(databasePath);
+    migrateDatabase(versionTenDatabase);
+    insertUser(
+      versionTenDatabase,
+      "rate-limit-user",
+      "rate-limit@example.test",
+      "$argon2id$v=19$m=65536,t=3,p=4$salt$hash",
+    );
+    versionTenDatabase
+      .prepare(
+        "INSERT INTO analyses (id, input_text, extraction_json, created_at, user_id) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        "preserved-rate-limit-analysis",
+        "Customers can view bakery products.",
+        '{"candidates":[]}',
+        "2026-12-10T00:00:00.000Z",
+        "rate-limit-user",
+      );
+    versionTenDatabase
+      .prepare(
+        "INSERT INTO analysis_review_items (analysis_id, temporary_id, status, edited_description) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        "preserved-rate-limit-analysis",
+        "candidate-1",
+        "accepted",
+        null,
+      );
+    versionTenDatabase
+      .prepare(
+        `INSERT INTO analysis_idempotency_records
+           (user_id, key_hash, request_fingerprint, analysis_id, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(
+        "rate-limit-user",
+        "a".repeat(64),
+        "b".repeat(64),
+        "preserved-rate-limit-analysis",
+        "2026-12-10T00:00:00.000Z",
+      );
+    versionTenDatabase.exec(`
+      DROP TABLE analysis_idempotency_claims;
+      DROP TABLE analysis_rate_limit_counters;
+      DELETE FROM schema_migrations WHERE version = 11;
+    `);
+    versionTenDatabase.close();
+
+    repository = new AnalysisRepository(databasePath);
+    const database = new DatabaseSync(databasePath, { readOnly: true });
+    const versions = database
+      .prepare("SELECT version FROM schema_migrations ORDER BY version")
+      .all()
+      .map((row) => row.version);
+    const analysis = database
+      .prepare("SELECT id, user_id FROM analyses WHERE id = ?")
+      .get("preserved-rate-limit-analysis");
+    const review = database
+      .prepare(
+        "SELECT status FROM analysis_review_items WHERE analysis_id = ? AND temporary_id = ?",
+      )
+      .get("preserved-rate-limit-analysis", "candidate-1");
+    const idempotency = database
+      .prepare(
+        "SELECT analysis_id FROM analysis_idempotency_records WHERE user_id = ? AND key_hash = ?",
+      )
+      .get("rate-limit-user", "a".repeat(64));
+    const newTables = database
+      .prepare(
+        "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('analysis_rate_limit_counters', 'analysis_idempotency_claims')",
+      )
+      .get().count;
+    database.close();
+
+    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.equal(analysis.id, "preserved-rate-limit-analysis");
+    assert.equal(analysis.user_id, "rate-limit-user");
+    assert.equal(review.status, "accepted");
+    assert.equal(idempotency.analysis_id, "preserved-rate-limit-analysis");
+    assert.equal(newTables, 2);
+  } finally {
+    repository?.close();
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -718,7 +811,10 @@ test("migration 9 rolls back all schema changes when migration recording fails",
       DROP TRIGGER analysis_risk_finding_review_events_no_delete;
       DROP TABLE analysis_risk_finding_review_events;
       DROP TABLE analysis_risk_finding_reviews;
+      DROP TABLE analysis_idempotency_claims;
+      DROP TABLE analysis_rate_limit_counters;
       DROP TABLE analysis_idempotency_records;
+      DELETE FROM schema_migrations WHERE version = 11;
       DELETE FROM schema_migrations WHERE version = 9;
       DELETE FROM schema_migrations WHERE version = 10;
       CREATE TRIGGER fail_risk_review_migration_record
@@ -838,7 +934,7 @@ test("migration 8 adds persistent reset rate limits without changing version 7 u
       .get().count;
     upgradedDatabase.close();
 
-    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     assert.equal(preservedRows.users.length, 1);
     assert.equal(preservedRows.sessions.length, 1);
     assert.equal(preservedRows.analyses[0].id, "preserved-analysis");

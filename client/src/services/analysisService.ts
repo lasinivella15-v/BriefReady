@@ -82,6 +82,18 @@ const apiErrorMessages = new Map<string, string>([
     "This submission key was already used for a different request. Edit the request and submit again.",
   ],
   [
+    "ANALYSIS_RATE_LIMITED",
+    "You have reached the analysis limit. Please wait before trying again.",
+  ],
+  [
+    "ANALYSIS_ATTEMPT_FAILED",
+    "The concurrent analysis attempt did not complete. Retry with the same request.",
+  ],
+  [
+    "ANALYSIS_IN_PROGRESS",
+    "This analysis is still being processed. Retry shortly.",
+  ],
+  [
     "GEMINI_NOT_CONFIGURED",
     "Analysis is temporarily unavailable. Please try again later.",
   ],
@@ -141,6 +153,7 @@ export class AnalysisRequestError extends Error {
     message: string,
     public readonly code: string,
     public readonly status: number | null,
+    public readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
     this.name = "AnalysisRequestError";
@@ -861,7 +874,13 @@ function getApiErrorCode(value: unknown): string | null {
 function getFriendlyApiErrorMessage(
   status: number,
   code: string | null,
+  retryAfterSeconds: number | null,
 ): string {
+  if (code === "ANALYSIS_RATE_LIMITED" && retryAfterSeconds !== null) {
+    const unit = retryAfterSeconds === 1 ? "second" : "seconds";
+    return `You have reached the analysis limit. Please try again in ${retryAfterSeconds} ${unit}.`;
+  }
+
   const knownMessage = code ? apiErrorMessages.get(code) : undefined;
   if (knownMessage) {
     return knownMessage;
@@ -879,6 +898,16 @@ async function readJson(response: Response): Promise<unknown> {
   } catch {
     return null;
   }
+}
+
+function getRetryAfterSeconds(response: Response): number | null {
+  const value = response.headers.get("Retry-After");
+  if (!value || !/^\d+$/.test(value)) {
+    return null;
+  }
+
+  const seconds = Number(value);
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
 }
 
 async function requestJson(
@@ -899,13 +928,19 @@ async function requestJson(
   const body = await readJson(response);
   if (!response.ok) {
     const code = getApiErrorCode(body);
+    const retryAfterSeconds = getRetryAfterSeconds(response);
     if (response.status === 401) {
       notifyAuthenticationExpired();
     }
     throw new AnalysisRequestError(
-      getFriendlyApiErrorMessage(response.status, code),
+      getFriendlyApiErrorMessage(
+        response.status,
+        code,
+        retryAfterSeconds,
+      ),
       code ?? "API_ERROR",
       response.status,
+      retryAfterSeconds,
     );
   }
 

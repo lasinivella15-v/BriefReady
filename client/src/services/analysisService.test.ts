@@ -641,6 +641,44 @@ describe("analyzeRequest", () => {
     });
   });
 
+  it("maps rate-limit responses and retains the Retry-After duration", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "ANALYSIS_RATE_LIMITED",
+            message: "Internal rate-limit details must not be shown.",
+          },
+        }),
+        {
+          status: 429,
+          headers: {
+            "content-type": "application/json",
+            "Retry-After": "42",
+          },
+        },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(analyzeRequest(inputText, "submission-key")).rejects.toMatchObject({
+      name: "AnalysisRequestError",
+      code: "ANALYSIS_RATE_LIMITED",
+      status: 429,
+      retryAfterSeconds: 42,
+      message: "You have reached the analysis limit. Please try again in 42 seconds.",
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/analyses",
+      expect.objectContaining({
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "submission-key",
+        },
+      }),
+    );
+  });
+
   it("converts network and malformed-success responses into safe errors", async () => {
     const networkFailure = vi.fn(async () => {
       throw new TypeError("private network detail");

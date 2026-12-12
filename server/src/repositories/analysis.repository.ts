@@ -42,6 +42,35 @@ export class IdempotencyKeyConflictError extends Error {
   }
 }
 
+export interface AnalysisRateLimitConfig {
+  maxRequests: number;
+  windowMs: number;
+}
+
+export const defaultAnalysisRateLimitConfig: AnalysisRateLimitConfig = {
+  maxRequests: 5,
+  windowMs: 15 * 60 * 1000,
+};
+
+const analysisIdempotencyClaimLeaseMs = 120_000;
+
+export type AnalysisAdmission =
+  | { kind: "replay"; analysis: PersistedAnalysisResponse }
+  | { kind: "admitted"; claimToken: string | null }
+  | { kind: "in_progress"; leaseExpiresAt: number }
+  | { kind: "rate_limited"; retryAfterSeconds: number };
+
+export type AnalysisIdempotencyClaimStatus =
+  | { kind: "active"; leaseExpiresAt: number }
+  | { kind: "missing" };
+
+export class IdempotencyClaimLostError extends Error {
+  constructor() {
+    super("The analysis idempotency claim is no longer owned by this request.");
+    this.name = "IdempotencyClaimLostError";
+  }
+}
+
 interface SavedRiskFinding {
   finding: RiskFindingV1;
   fingerprint: string;
@@ -104,6 +133,14 @@ function isDeliverableChecklistState(
 
 function requireText(value: SQLOutputValue | undefined, field: string): string {
   if (typeof value !== "string") {
+    throw new Error(`Stored analysis has an invalid ${field} value.`);
+  }
+
+  return value;
+}
+
+function requireInteger(value: SQLOutputValue | undefined, field: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
     throw new Error(`Stored analysis has an invalid ${field} value.`);
   }
 
@@ -331,11 +368,198 @@ export class AnalysisRepository {
     }
   }
 
+  admitAnalysisRequest(
+    userId: string,
+    inputText: string,
+    idempotencyKey: string | undefined,
+    config: AnalysisRateLimitConfig,
+  ): AnalysisAdmission {
+    if (
+      !Number.isSafeInteger(config.maxRequests) ||
+      config.maxRequests < 1 ||
+      !Number.isSafeInteger(config.windowMs) ||
+      config.windowMs < 1
+    ) {
+      throw new RangeError("Analysis rate-limit configuration is invalid.");
+    }
+
+    const keyHash = idempotencyKey
+      ? hashIdempotencyValue(idempotencyKey)
+      : null;
+    const requestFingerprint = hashIdempotencyValue(inputText);
+
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const now = Date.now();
+      const windowStart = Math.floor(now / config.windowMs) * config.windowMs;
+      const windowEnd = windowStart + config.windowMs;
+
+      if (idempotencyKey && keyHash) {
+        const replay = this.getIdempotentAnalysisForUser(
+          userId,
+          idempotencyKey,
+          inputText,
+        );
+        if (replay) {
+          this.database.exec("COMMIT");
+          return { kind: "replay", analysis: replay };
+        }
+
+        const claim = this.database
+          .prepare(
+            `SELECT request_fingerprint, lease_expires_at
+             FROM analysis_idempotency_claims
+             WHERE user_id = ? AND key_hash = ?`,
+          )
+          .get(userId, keyHash) as
+          | Record<string, SQLOutputValue>
+          | undefined;
+
+        if (claim) {
+          if (
+            requireText(claim.request_fingerprint, "request fingerprint") !==
+            requestFingerprint
+          ) {
+            throw new IdempotencyKeyConflictError();
+          }
+
+          const leaseExpiresAt = requireInteger(
+            claim.lease_expires_at,
+            "idempotency claim lease expiry",
+          );
+          if (leaseExpiresAt > now) {
+            this.database.exec("COMMIT");
+            return { kind: "in_progress", leaseExpiresAt };
+          }
+
+          this.database
+            .prepare(
+              `DELETE FROM analysis_idempotency_claims
+               WHERE user_id = ? AND key_hash = ?`,
+            )
+            .run(userId, keyHash);
+        }
+      }
+
+      this.database
+        .prepare(
+          `DELETE FROM analysis_idempotency_claims
+           WHERE rowid IN (
+             SELECT rowid
+             FROM analysis_idempotency_claims
+             WHERE lease_expires_at <= ?
+             LIMIT 100
+           )`,
+        )
+        .run(now);
+
+      const counterUpdate = this.database
+        .prepare(
+          `INSERT INTO analysis_rate_limit_counters
+             (user_id, window_start, request_count)
+           VALUES (?, ?, 1)
+           ON CONFLICT(user_id) DO UPDATE SET
+             window_start = excluded.window_start,
+             request_count = CASE
+               WHEN analysis_rate_limit_counters.window_start = excluded.window_start
+                 THEN analysis_rate_limit_counters.request_count + 1
+               ELSE 1
+             END
+           WHERE analysis_rate_limit_counters.window_start <> excluded.window_start
+              OR analysis_rate_limit_counters.request_count < ?`,
+        )
+        .run(userId, windowStart, config.maxRequests);
+
+      if (Number(counterUpdate.changes) === 0) {
+        this.database.exec("ROLLBACK");
+        return {
+          kind: "rate_limited",
+          retryAfterSeconds: Math.max(
+            1,
+            Math.ceil((windowEnd - now) / 1000),
+          ),
+        };
+      }
+
+      let claimToken: string | null = null;
+      if (idempotencyKey && keyHash) {
+        claimToken = randomUUID();
+        this.database
+          .prepare(
+            `INSERT INTO analysis_idempotency_claims
+               (user_id, key_hash, request_fingerprint, owner_token, lease_expires_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .run(
+            userId,
+            keyHash,
+            requestFingerprint,
+            claimToken,
+            now + analysisIdempotencyClaimLeaseMs,
+          );
+      }
+
+      this.database.exec("COMMIT");
+      return { kind: "admitted", claimToken };
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  getAnalysisIdempotencyClaimStatus(
+    userId: string,
+    idempotencyKey: string,
+    inputText: string,
+  ): AnalysisIdempotencyClaimStatus {
+    const row = this.database
+      .prepare(
+        `SELECT request_fingerprint, lease_expires_at
+         FROM analysis_idempotency_claims
+         WHERE user_id = ? AND key_hash = ?`,
+      )
+      .get(userId, hashIdempotencyValue(idempotencyKey)) as
+      | Record<string, SQLOutputValue>
+      | undefined;
+
+    if (!row) {
+      return { kind: "missing" };
+    }
+    if (
+      requireText(row.request_fingerprint, "request fingerprint") !==
+      hashIdempotencyValue(inputText)
+    ) {
+      throw new IdempotencyKeyConflictError();
+    }
+
+    return {
+      kind: "active",
+      leaseExpiresAt: requireInteger(
+        row.lease_expires_at,
+        "idempotency claim lease expiry",
+      ),
+    };
+  }
+
+  releaseAnalysisIdempotencyClaim(
+    userId: string,
+    idempotencyKey: string,
+    claimToken: string,
+  ): void {
+    this.database
+      .prepare(
+        `DELETE FROM analysis_idempotency_claims
+         WHERE user_id = ? AND key_hash = ? AND owner_token = ?`,
+      )
+      .run(userId, hashIdempotencyValue(idempotencyKey), claimToken);
+  }
+
   saveAnalysis(
     inputText: string,
     extraction: RequirementExtraction,
     userId: string | null = null,
     idempotencyKey?: string,
+    idempotencyClaimToken?: string,
   ): PersistedAnalysisResponse {
     const validatedExtraction = createValidatedPersistedExtractionSchema(
       inputText,
@@ -345,6 +569,9 @@ export class AnalysisRepository {
     }
     if (idempotencyKey && !userId) {
       throw new Error("Idempotency keys require an authenticated user.");
+    }
+    if (idempotencyClaimToken && (!idempotencyKey || !userId)) {
+      throw new Error("Idempotency claim tokens require a keyed user request.");
     }
 
     const safeExtraction = validatedExtraction.data;
@@ -363,9 +590,39 @@ export class AnalysisRepository {
            VALUES (?, ?, ?, ?, ?)`,
         )
       : null;
+    const findIdempotencyClaim =
+      idempotencyKey && userId && idempotencyClaimToken
+        ? this.database.prepare(
+            `SELECT owner_token
+             FROM analysis_idempotency_claims
+             WHERE user_id = ? AND key_hash = ?`,
+          )
+        : null;
+    const deleteIdempotencyClaim =
+      idempotencyKey && userId && idempotencyClaimToken
+        ? this.database.prepare(
+            `DELETE FROM analysis_idempotency_claims
+             WHERE user_id = ? AND key_hash = ? AND owner_token = ?`,
+          )
+        : null;
 
     this.database.exec("BEGIN IMMEDIATE");
     try {
+      if (
+        idempotencyKey &&
+        userId &&
+        idempotencyClaimToken &&
+        findIdempotencyClaim
+      ) {
+        const claim = findIdempotencyClaim.get(
+          userId,
+          hashIdempotencyValue(idempotencyKey),
+        ) as Record<string, SQLOutputValue> | undefined;
+        if (claim?.owner_token !== idempotencyClaimToken) {
+          throw new IdempotencyClaimLostError();
+        }
+      }
+
       insertAnalysis.run(
         id,
         inputText,
@@ -396,6 +653,21 @@ export class AnalysisRepository {
           id,
           createdAt,
         );
+      }
+      if (
+        idempotencyKey &&
+        userId &&
+        idempotencyClaimToken &&
+        deleteIdempotencyClaim
+      ) {
+        const deletedClaim = deleteIdempotencyClaim.run(
+          userId,
+          hashIdempotencyValue(idempotencyKey),
+          idempotencyClaimToken,
+        );
+        if (deletedClaim.changes !== 1) {
+          throw new IdempotencyClaimLostError();
+        }
       }
       this.database.exec("COMMIT");
     } catch (error) {

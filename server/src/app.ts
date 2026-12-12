@@ -23,6 +23,7 @@ app.use(
   cors({
     origin: env.CLIENT_ORIGIN,
     credentials: true,
+    exposedHeaders: ["Retry-After"],
   }),
 );
 app.use(express.json({ limit: "100kb" }));
@@ -42,6 +43,10 @@ app.use(
     analysisRepository,
     authService,
     !isDevelopmentMode(),
+    {
+      maxRequests: env.ANALYSIS_RATE_LIMIT_MAX_REQUESTS,
+      windowMs: env.ANALYSIS_RATE_LIMIT_WINDOW_SECONDS * 1000,
+    },
   ),
 );
 app.use(

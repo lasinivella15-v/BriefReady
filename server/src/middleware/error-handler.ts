@@ -31,6 +31,9 @@ export const errorHandler: ErrorRequestHandler = (
   _next,
 ) => {
   if (error instanceof ApiError) {
+    if (error.retryAfterSeconds !== undefined) {
+      response.setHeader("Retry-After", String(error.retryAfterSeconds));
+    }
     sendError(response, error.statusCode, {
       code: error.code,
       message: error.message,

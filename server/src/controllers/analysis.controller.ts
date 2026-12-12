@@ -3,6 +3,7 @@ import {
   InvalidRiskFindingHistoryQueryError,
   StaleRiskFindingReviewError,
   IdempotencyKeyConflictError,
+  type AnalysisRateLimitConfig,
   type AnalysisRepository,
 } from "../repositories/analysis.repository.js";
 import {
@@ -30,7 +31,58 @@ import {
   riskFindingReviewNoteRequestSchema,
 } from "../schemas/risk-finding-review.schema.js";
 import type { AnalysisService } from "../services/analysis.service.js";
+import type { PersistedAnalysisResponse } from "../types/api.types.js";
 import { ApiError } from "../utils/api-error.js";
+
+const concurrentAnalysisWaitMs = 95_000;
+const concurrentAnalysisPollMs = 50;
+
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function waitForConcurrentAnalysis(
+  analysisRepository: AnalysisRepository,
+  userId: string,
+  idempotencyKey: string,
+  inputText: string,
+  leaseExpiresAt: number,
+): Promise<
+  | { kind: "completed"; analysis: PersistedAnalysisResponse }
+  | { kind: "failed" }
+  | { kind: "timed_out" }
+> {
+  const deadline = Math.min(
+    Date.now() + concurrentAnalysisWaitMs,
+    leaseExpiresAt,
+  );
+
+  while (Date.now() < deadline) {
+    await wait(Math.min(concurrentAnalysisPollMs, deadline - Date.now()));
+    const analysis = analysisRepository.getIdempotentAnalysisForUser(
+      userId,
+      idempotencyKey,
+      inputText,
+    );
+    if (analysis) {
+      return { kind: "completed", analysis };
+    }
+
+    const claim = analysisRepository.getAnalysisIdempotencyClaimStatus(
+      userId,
+      idempotencyKey,
+      inputText,
+    );
+    if (claim.kind === "missing") {
+      return { kind: "failed" };
+    }
+    if (claim.leaseExpiresAt <= Date.now()) {
+      return { kind: "timed_out" };
+    }
+  }
+
+  return { kind: "timed_out" };
+}
 
 function parseRiskFindingRouteParams(
   request: Request,
@@ -115,6 +167,7 @@ function forwardRiskFindingReviewError(
 export function createAnalysisController(
   analysisService: AnalysisService,
   analysisRepository: AnalysisRepository,
+  rateLimitConfig: AnalysisRateLimitConfig,
 ): RequestHandler {
   return async (request, response, next) => {
     const userId = request.auth?.user.id;
@@ -163,19 +216,61 @@ export function createAnalysisController(
     }
 
     const idempotencyKey = parsedIdempotencyKey.data;
+    let claimToken: string | null = null;
     try {
-      if (idempotencyKey) {
-        const existing = analysisRepository.getIdempotentAnalysisForUser(
+      const admission = analysisRepository.admitAnalysisRequest(
+        userId,
+        parsedRequest.data.inputText,
+        idempotencyKey,
+        rateLimitConfig,
+      );
+
+      if (admission.kind === "replay") {
+        response.status(200).json(admission.analysis);
+        return;
+      }
+
+      if (admission.kind === "rate_limited") {
+        throw new ApiError(
+          429,
+          "ANALYSIS_RATE_LIMITED",
+          "You have reached the analysis limit. Please wait before trying again.",
+          undefined,
+          undefined,
+          admission.retryAfterSeconds,
+        );
+      }
+
+      if (admission.kind === "in_progress" && idempotencyKey) {
+        const concurrentResult = await waitForConcurrentAnalysis(
+          analysisRepository,
           userId,
           idempotencyKey,
           parsedRequest.data.inputText,
+          admission.leaseExpiresAt,
         );
-        if (existing) {
-          response.status(200).json(existing);
+        if (concurrentResult.kind === "completed") {
+          response.status(200).json(concurrentResult.analysis);
           return;
         }
+        if (concurrentResult.kind === "failed") {
+          throw new ApiError(
+            503,
+            "ANALYSIS_ATTEMPT_FAILED",
+            "The concurrent analysis attempt did not complete. Retry with the same request.",
+          );
+        }
+        throw new ApiError(
+          409,
+          "ANALYSIS_IN_PROGRESS",
+          "This analysis is still being processed. Retry shortly.",
+          undefined,
+          undefined,
+          1,
+        );
       }
 
+      claimToken = admission.kind === "admitted" ? admission.claimToken : null;
       const extraction = await analysisService(
         parsedRequest.data.inputText,
       );
@@ -184,9 +279,31 @@ export function createAnalysisController(
         extraction,
         userId,
         idempotencyKey,
+        claimToken ?? undefined,
       );
+      if (idempotencyKey && claimToken) {
+        analysisRepository.releaseAnalysisIdempotencyClaim(
+          userId,
+          idempotencyKey,
+          claimToken,
+        );
+        claimToken = null;
+      }
       response.status(200).json(body);
     } catch (error) {
+      if (idempotencyKey && claimToken) {
+        try {
+          analysisRepository.releaseAnalysisIdempotencyClaim(
+            userId,
+            idempotencyKey,
+            claimToken,
+          );
+          claimToken = null;
+        } catch (releaseError) {
+          next(releaseError);
+          return;
+        }
+      }
       if (error instanceof IdempotencyKeyConflictError) {
         next(
           new ApiError(
