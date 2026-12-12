@@ -2459,6 +2459,11 @@ textarea {
     }
 
     .br-app-shell-authenticated.br-app-shell-sidebar-collapsed
+      .br-auth-nav-links {
+      margin-top: 1rem;
+    }
+
+    .br-app-shell-authenticated.br-app-shell-sidebar-collapsed
       .br-sidebar-collapsible-text {
       position: absolute;
       width: 1px;
