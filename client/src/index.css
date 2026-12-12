@@ -317,6 +317,8 @@ textarea {
 
   .br-nav-item {
     position: relative;
+    display: block;
+    flex: 0 0 auto;
     width: 100%;
   }
 
@@ -1505,7 +1507,45 @@ textarea {
   }
 
   .br-app-header-profile {
+    position: relative;
     max-width: 11rem;
+  }
+
+  .br-app-header-profile-button {
+    max-width: 11rem;
+  }
+
+  .br-app-header-profile-menu {
+    position: absolute;
+    z-index: 50;
+    top: calc(100% + 0.5rem);
+    right: 0;
+    width: min(20rem, calc(100vw - 2rem));
+    border: 1px solid var(--br-color-border-strong);
+    border-radius: 0.85rem;
+    background: var(--br-color-surface);
+    box-shadow: var(--br-shadow-raised);
+    padding: 0.9rem 1rem;
+  }
+
+  .br-app-header-profile-menu-title {
+    color: var(--br-color-text-strong);
+    font-size: 0.95rem;
+    font-weight: 750;
+  }
+
+  .br-app-header-profile-menu-caption {
+    margin-top: 0.65rem;
+    color: var(--br-color-text-subtle);
+    font-size: 0.72rem;
+  }
+
+  .br-app-header-profile-menu-email {
+    margin-top: 0.15rem;
+    overflow-wrap: anywhere;
+    color: var(--br-color-text);
+    font-size: 0.82rem;
+    font-weight: 650;
   }
 
   .br-app-header-error {
@@ -1854,6 +1894,15 @@ textarea {
     border-radius: 0.85rem;
     background: var(--br-color-surface-muted);
     padding: 0.25rem;
+  }
+
+  .br-theme-option-item {
+    position: relative;
+    min-width: 0;
+  }
+
+  .br-theme-tooltip {
+    display: none;
   }
 
   .br-theme-option {
@@ -2487,6 +2536,45 @@ textarea {
       .br-theme-option {
       width: 2.5rem;
       padding: 0;
+    }
+
+    .br-app-shell-authenticated.br-app-shell-sidebar-collapsed
+      .br-theme-option-item {
+      overflow: visible;
+    }
+
+    .br-app-shell-authenticated.br-app-shell-sidebar-collapsed
+      .br-theme-tooltip {
+      display: block;
+      position: absolute;
+      z-index: 50;
+      top: 50%;
+      left: calc(100% + 0.6rem);
+      transform: translateY(-50%);
+      border: 1px solid var(--br-color-border-strong);
+      border-radius: 0.5rem;
+      background: var(--br-color-surface);
+      box-shadow: var(--br-shadow-card);
+      color: var(--br-color-text);
+      font-size: var(--br-font-size-sm);
+      font-weight: 600;
+      line-height: 1.25rem;
+      padding: 0.4rem 0.65rem;
+      white-space: nowrap;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition:
+        opacity 120ms ease,
+        visibility 120ms ease;
+    }
+
+    .br-app-shell-authenticated.br-app-shell-sidebar-collapsed
+      .br-theme-option:hover + .br-theme-tooltip,
+    .br-app-shell-authenticated.br-app-shell-sidebar-collapsed
+      .br-theme-option:focus-visible + .br-theme-tooltip {
+      opacity: 1;
+      visibility: visible;
     }
 
     .br-app-shell-authenticated.br-app-shell-sidebar-collapsed

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle, LogOut } from "lucide-react";
 import { useAuth } from "../contexts/AuthContext";
 import { AuthRequestError } from "../services/authService";
@@ -22,6 +22,27 @@ function AuthenticatedApplicationHeader({
 }) {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const profileRef = useRef<HTMLDivElement>(null);
+  const profileButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!isProfileOpen) {
+      return;
+    }
+
+    function handleOutsideClick(event: MouseEvent) {
+      if (
+        event.target instanceof Node &&
+        !profileRef.current?.contains(event.target)
+      ) {
+        setIsProfileOpen(false);
+      }
+    }
+
+    document.addEventListener("mousedown", handleOutsideClick);
+    return () => document.removeEventListener("mousedown", handleOutsideClick);
+  }, [isProfileOpen]);
 
   async function handleLogout() {
     setLogoutError("");
@@ -46,17 +67,44 @@ function AuthenticatedApplicationHeader({
       <div className="br-app-header-controls">
         <NotificationBell />
         <div
-          className="br-auth-nav-account br-app-header-profile"
-          role="group"
-          aria-label="Profile"
+          ref={profileRef}
+          className="br-app-header-profile"
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && isProfileOpen) {
+              setIsProfileOpen(false);
+              profileButtonRef.current?.focus();
+            }
+          }}
         >
-          <span className="br-account-avatar" aria-hidden="true">
-            {email.slice(0, 1).toUpperCase()}
-          </span>
-          <span className="br-account-details" title={email}>
-            <span className="br-account-caption">Signed in as</span>
-            <span className="br-account-email">{email}</span>
-          </span>
+          <button
+            ref={profileButtonRef}
+            type="button"
+            className="br-btn br-btn-secondary br-auth-nav-account br-app-header-profile-button"
+            aria-label="Profile"
+            aria-expanded={isProfileOpen}
+            aria-controls="profile-details"
+            aria-haspopup="true"
+            onClick={() => setIsProfileOpen((open) => !open)}
+          >
+            <span className="br-account-avatar" aria-hidden="true">
+              {email.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="br-account-details">
+              <span className="br-account-caption">Signed in as</span>
+              <span className="br-account-email">{email}</span>
+            </span>
+          </button>
+          {isProfileOpen && (
+            <section
+              id="profile-details"
+              className="br-app-header-profile-menu"
+              aria-label="Profile details"
+            >
+              <p className="br-app-header-profile-menu-title">Profile</p>
+              <p className="br-app-header-profile-menu-caption">Signed in as</p>
+              <p className="br-app-header-profile-menu-email">{email}</p>
+            </section>
+          )}
         </div>
         <button
           type="button"

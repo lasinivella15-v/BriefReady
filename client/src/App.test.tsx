@@ -415,7 +415,10 @@ describe("frontend authentication flow", () => {
     const appHeader = document.querySelector(".br-app-header");
 
     expect(appHeader).toBeTruthy();
-    expect(appHeader?.querySelector('[aria-label="Profile"]')).toBeTruthy();
+    const profileButton = appHeader?.querySelector(
+      'button[aria-label="Profile"]',
+    ) as HTMLButtonElement | null;
+    expect(profileButton).toBeTruthy();
     expect(appHeader?.textContent).toContain(user.email);
     expect(
       appHeader?.querySelector('[aria-label="Log out"]'),
@@ -427,6 +430,45 @@ describe("frontend authentication flow", () => {
     expect(
       document.querySelectorAll('[aria-label="Notifications"]'),
     ).toHaveLength(1);
+
+    fireEvent.click(profileButton!);
+    expect(profileButton?.getAttribute("aria-expanded")).toBe("true");
+    const profileDetails = screen.getByRole("region", {
+      name: "Profile details",
+    });
+    expect(profileDetails.textContent).toContain(user.email);
+
+    fireEvent.keyDown(profileDetails, { key: "Escape" });
+    expect(profileButton?.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(profileButton);
+  });
+
+  it("associates collapsed theme tooltips with their controls", async () => {
+    vi.stubGlobal("fetch", authenticatedFetch());
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Welcome back" });
+    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+
+    const expectedTooltips = [
+      { label: "Dark mode", id: "theme-tooltip-dark" },
+      { label: "Light mode", id: "theme-tooltip-light" },
+    ];
+
+    for (const { label, id } of expectedTooltips) {
+      const control = screen.getByRole("button", { name: label });
+      const tooltip = document.getElementById(id);
+
+      expect(control.getAttribute("aria-describedby")).toBe(id);
+      expect(tooltip?.getAttribute("role")).toBe("tooltip");
+      expect(tooltip?.textContent?.trim()).toBe(label);
+
+      control.focus();
+      expect(document.activeElement).toBe(control);
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    expect(document.querySelectorAll('[role="tooltip"]')).toHaveLength(0);
   });
 
   it("supports responsive navigation between dashboard, history, and new analysis", async () => {

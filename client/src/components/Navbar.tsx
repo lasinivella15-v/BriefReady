@@ -301,26 +301,54 @@ export default function Navbar({
 
       <div className="br-auth-nav-footer">
         <div className="br-theme-switch" role="group" aria-label="Color theme">
-          <button
-            type="button"
-            aria-label="Dark mode"
-            aria-pressed={theme === "dark"}
-            onClick={() => setTheme("dark")}
-            className="br-theme-option"
-          >
-            <Moon size={15} aria-hidden="true" />
-            <span className="br-sidebar-collapsible-text">Dark</span>
-          </button>
-          <button
-            type="button"
-            aria-label="Light mode"
-            aria-pressed={theme === "light"}
-            onClick={() => setTheme("light")}
-            className="br-theme-option"
-          >
-            <Sun size={15} aria-hidden="true" />
-            <span className="br-sidebar-collapsible-text">Light</span>
-          </button>
+          <div className="br-theme-option-item">
+            <button
+              type="button"
+              aria-label="Dark mode"
+              aria-pressed={theme === "dark"}
+              aria-describedby={
+                isSidebarCollapsed ? "theme-tooltip-dark" : undefined
+              }
+              onClick={() => setTheme("dark")}
+              className="br-theme-option"
+            >
+              <Moon size={15} aria-hidden="true" />
+              <span className="br-sidebar-collapsible-text">Dark</span>
+            </button>
+            {isSidebarCollapsed && (
+              <span
+                id="theme-tooltip-dark"
+                className="br-theme-tooltip"
+                role="tooltip"
+              >
+                Dark mode
+              </span>
+            )}
+          </div>
+          <div className="br-theme-option-item">
+            <button
+              type="button"
+              aria-label="Light mode"
+              aria-pressed={theme === "light"}
+              aria-describedby={
+                isSidebarCollapsed ? "theme-tooltip-light" : undefined
+              }
+              onClick={() => setTheme("light")}
+              className="br-theme-option"
+            >
+              <Sun size={15} aria-hidden="true" />
+              <span className="br-sidebar-collapsible-text">Light</span>
+            </button>
+            {isSidebarCollapsed && (
+              <span
+                id="theme-tooltip-light"
+                className="br-theme-tooltip"
+                role="tooltip"
+              >
+                Light mode
+              </span>
+            )}
+          </div>
         </div>
 
       </div>
