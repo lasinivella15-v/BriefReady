@@ -641,6 +641,28 @@ describe("analyzeRequest", () => {
     });
   });
 
+  it("maps Gemini timeout responses to a friendly message", async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(
+        {
+          error: {
+            code: "GEMINI_TIMEOUT",
+            message: "Internal timeout details must not be shown.",
+          },
+        },
+        504,
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(analyzeRequest(inputText, "submission-key")).rejects.toMatchObject({
+      name: "AnalysisRequestError",
+      code: "GEMINI_TIMEOUT",
+      status: 504,
+      message: "The analysis took too long. Please try again.",
+    });
+  });
+
   it("maps upstream Gemini rate limits to a friendly message", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(

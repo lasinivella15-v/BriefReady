@@ -572,6 +572,59 @@ describe("RequestInputCard analysis submission", () => {
     );
   });
 
+  it("shows the Gemini timeout message and reuses the same key on retry", async () => {
+    const idempotencyKey = "00000000-0000-4000-8000-000000000133";
+    const regeneratedKey = "00000000-0000-4000-8000-000000000134";
+    const randomUUID = vi
+      .fn()
+      .mockImplementation(() => regeneratedKey)
+      .mockImplementationOnce(() => idempotencyKey);
+    vi.stubGlobal("crypto", { randomUUID });
+    mockedAnalyzeRequest
+      .mockRejectedValueOnce(
+        new AnalysisRequestError(
+          "The analysis took too long. Please try again.",
+          "GEMINI_TIMEOUT",
+          504,
+        ),
+      )
+      .mockResolvedValue(analysisResponse);
+
+    render(<RequestInputCard />);
+    await waitFor(() => {
+      expect(
+        (screen.getByRole("button", {
+          name: /analyse request/i,
+        }) as HTMLButtonElement).disabled,
+      ).toBe(false);
+    });
+    const textarea = screen.getByLabelText("Client request") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: inputText } });
+    fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe(
+      "The analysis took too long. Please try again.",
+    );
+    expect(textarea.value).toBe(inputText);
+
+    fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
+    await waitFor(() => {
+      expect(mockedAnalyzeRequest).toHaveBeenCalledTimes(2);
+    });
+    expect(mockedAnalyzeRequest).toHaveBeenNthCalledWith(
+      1,
+      inputText,
+      idempotencyKey,
+    );
+    expect(mockedAnalyzeRequest).toHaveBeenNthCalledWith(
+      2,
+      inputText,
+      idempotencyKey,
+    );
+    expect(randomUUID).toHaveBeenCalledTimes(1);
+  });
+
   it("reuses the submission key after failure and rotates it on edits and success", async () => {
     const randomUUID = vi
       .fn()
