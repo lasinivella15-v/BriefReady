@@ -1267,6 +1267,26 @@ test("malformed JSON receives a structured error", async (context) => {
   assert.equal(body.error.code, "INVALID_JSON");
 });
 
+test("oversized JSON requests receive a structured 413 response", async (context) => {
+  const server = await startTestServer(async () => ({ candidates: [] }));
+  context.after(() => server.close());
+
+  const response = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ inputText: "x".repeat(100 * 1024) }),
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 413);
+  assert.deepEqual(body, {
+    error: {
+      code: "PAYLOAD_TOO_LARGE",
+      message: "Request body exceeds the allowed size.",
+    },
+  });
+});
+
 test("analysis routes require an authenticated session", async (context) => {
   const server = await startTestServer(async () => ({ candidates: [] }));
   context.after(() => server.close());

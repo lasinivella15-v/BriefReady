@@ -78,6 +78,10 @@ const positionStatuses = [
 const apiErrorMessages = new Map<string, string>([
   ["VALIDATION_ERROR", "Please check your request and try again."],
   [
+    "PAYLOAD_TOO_LARGE",
+    "Your request is too large. Shorten it before trying again.",
+  ],
+  [
     "IDEMPOTENCY_KEY_REUSED",
     "This submission key was already used for a different request. Edit the request and submit again.",
   ],

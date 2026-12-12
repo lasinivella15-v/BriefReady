@@ -444,6 +444,34 @@ describe("RequestInputCard analysis submission", () => {
     expect(textarea.getAttribute("aria-invalid")).toBe("false");
   });
 
+  it("explains oversized requests and preserves the submitted input", async () => {
+    mockedAnalyzeRequest.mockRejectedValue(
+      new AnalysisRequestError(
+        "Your request is too large. Shorten it before trying again.",
+        "PAYLOAD_TOO_LARGE",
+        413,
+      ),
+    );
+
+    render(<RequestInputCard />);
+    await waitFor(() => {
+      expect(
+        (screen.getByRole("button", {
+          name: /analyse request/i,
+        }) as HTMLButtonElement).disabled,
+      ).toBe(false);
+    });
+    const textarea = screen.getByLabelText("Client request") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: inputText } });
+    fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Your request is too large. Shorten it before trying again.",
+    );
+    expect(textarea.value).toBe(inputText);
+  });
+
   it("shows a rate-limit message and reuses the same key on retry", async () => {
     const randomUUID = vi
       .fn()

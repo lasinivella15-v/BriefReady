@@ -641,6 +641,28 @@ describe("analyzeRequest", () => {
     });
   });
 
+  it("maps oversized request responses to a clear message", async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(
+        {
+          error: {
+            code: "PAYLOAD_TOO_LARGE",
+            message: "Request body exceeds the allowed size.",
+          },
+        },
+        413,
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(analyzeRequest(inputText)).rejects.toMatchObject({
+      name: "AnalysisRequestError",
+      code: "PAYLOAD_TOO_LARGE",
+      status: 413,
+      message: "Your request is too large. Shorten it before trying again.",
+    });
+  });
+
   it("maps rate-limit responses and retains the Retry-After duration", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(
