@@ -35,6 +35,13 @@ interface RiskFindingHistoryCursor {
   id: string;
 }
 
+export class IdempotencyKeyConflictError extends Error {
+  constructor() {
+    super("The idempotency key was already used for a different request.");
+    this.name = "IdempotencyKeyConflictError";
+  }
+}
+
 interface SavedRiskFinding {
   finding: RiskFindingV1;
   fingerprint: string;
@@ -72,6 +79,10 @@ function isReviewEventType(value: string): value is ReviewEventType {
 
 function hashInvitationToken(rawToken: string): string {
   return createHash("sha256").update(rawToken).digest("hex");
+}
+
+function hashIdempotencyValue(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
 function isClarificationResponseStatus(
@@ -324,12 +335,16 @@ export class AnalysisRepository {
     inputText: string,
     extraction: RequirementExtraction,
     userId: string | null = null,
+    idempotencyKey?: string,
   ): PersistedAnalysisResponse {
     const validatedExtraction = createValidatedPersistedExtractionSchema(
       inputText,
     ).safeParse(extraction);
     if (!validatedExtraction.success) {
       throw new Error("Analysis extraction is invalid and cannot be saved.");
+    }
+    if (idempotencyKey && !userId) {
+      throw new Error("Idempotency keys require an authenticated user.");
     }
 
     const safeExtraction = validatedExtraction.data;
@@ -341,6 +356,13 @@ export class AnalysisRepository {
     const insertReviewItem = this.database.prepare(
       "INSERT INTO analysis_review_items (analysis_id, temporary_id, status, edited_description) VALUES (?, ?, 'pending', NULL)",
     );
+    const insertIdempotencyRecord = idempotencyKey
+      ? this.database.prepare(
+          `INSERT INTO analysis_idempotency_records
+             (user_id, key_hash, request_fingerprint, analysis_id, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+      : null;
 
     this.database.exec("BEGIN IMMEDIATE");
     try {
@@ -366,9 +388,28 @@ export class AnalysisRepository {
           createdAt,
         });
       }
+      if (idempotencyKey && userId && insertIdempotencyRecord) {
+        insertIdempotencyRecord.run(
+          userId,
+          hashIdempotencyValue(idempotencyKey),
+          hashIdempotencyValue(inputText),
+          id,
+          createdAt,
+        );
+      }
       this.database.exec("COMMIT");
     } catch (error) {
       this.database.exec("ROLLBACK");
+      if (idempotencyKey && userId) {
+        const existing = this.getIdempotentAnalysisForUser(
+          userId,
+          idempotencyKey,
+          inputText,
+        );
+        if (existing) {
+          return existing;
+        }
+      }
       throw error;
     }
 
@@ -388,6 +429,41 @@ export class AnalysisRepository {
       .get();
 
     return row ? this.readAnalysis(row) : null;
+  }
+
+  getIdempotentAnalysisForUser(
+    userId: string,
+    idempotencyKey: string,
+    inputText: string,
+  ): PersistedAnalysisResponse | null {
+    const row = this.database
+      .prepare(
+        `SELECT analysis_id, request_fingerprint
+         FROM analysis_idempotency_records
+         WHERE user_id = ? AND key_hash = ?`,
+      )
+      .get(userId, hashIdempotencyValue(idempotencyKey)) as
+      | Record<string, SQLOutputValue>
+      | undefined;
+
+    if (!row) {
+      return null;
+    }
+    if (
+      requireText(row.request_fingerprint, "request fingerprint") !==
+      hashIdempotencyValue(inputText)
+    ) {
+      throw new IdempotencyKeyConflictError();
+    }
+
+    const analysis = this.getByIdForUser(
+      requireText(row.analysis_id, "analysis id"),
+      userId,
+    );
+    if (!analysis) {
+      throw new Error("The idempotency record references a missing analysis.");
+    }
+    return analysis;
   }
 
   getLatestForUser(userId: string): PersistedAnalysisResponse | null {

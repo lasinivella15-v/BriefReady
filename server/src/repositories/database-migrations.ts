@@ -415,6 +415,31 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 10,
+    name: "add-analysis-idempotency-records",
+    up(database) {
+      database.exec(`
+        CREATE TABLE analysis_idempotency_records (
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          key_hash TEXT NOT NULL
+            CHECK (
+              length(key_hash) = 64
+              AND key_hash NOT GLOB '*[^0-9a-f]*'
+            ),
+          request_fingerprint TEXT NOT NULL
+            CHECK (
+              length(request_fingerprint) = 64
+              AND request_fingerprint NOT GLOB '*[^0-9a-f]*'
+            ),
+          analysis_id TEXT NOT NULL UNIQUE
+            REFERENCES analyses(id) ON DELETE CASCADE,
+          created_at TEXT NOT NULL CHECK (julianday(created_at) IS NOT NULL),
+          PRIMARY KEY (user_id, key_hash)
+        );
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync): void {

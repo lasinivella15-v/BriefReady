@@ -151,11 +151,16 @@ describe("analyzeRequest", () => {
     const fetchMock = vi.fn(async () => jsonResponse(responseBody, 200));
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(analyzeRequest(inputText)).resolves.toEqual(responseBody);
+    await expect(analyzeRequest(inputText, "submission-key")).resolves.toEqual(
+      responseBody,
+    );
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/analyses", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "submission-key",
+      },
       body: JSON.stringify({ inputText }),
       credentials: "include",
     });

@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const analysisIdempotencyKeySchema = z.string().uuid();
+
 export const analysisRequestSchema = z.object({
   inputText: z
     .string({ error: "inputText is required and must be a string." })

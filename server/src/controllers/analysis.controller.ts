@@ -2,9 +2,13 @@ import type { NextFunction, Request, RequestHandler } from "express";
 import {
   InvalidRiskFindingHistoryQueryError,
   StaleRiskFindingReviewError,
+  IdempotencyKeyConflictError,
   type AnalysisRepository,
 } from "../repositories/analysis.repository.js";
-import { analysisRequestSchema } from "../schemas/analysis.schema.js";
+import {
+  analysisIdempotencyKeySchema,
+  analysisRequestSchema,
+} from "../schemas/analysis.schema.js";
 import {
   deliverableChecklistUpdateSchema,
   deliverableIdSchema,
@@ -144,7 +148,34 @@ export function createAnalysisController(
       return;
     }
 
+    const parsedIdempotencyKey = analysisIdempotencyKeySchema
+      .optional()
+      .safeParse(request.get("Idempotency-Key"));
+    if (!parsedIdempotencyKey.success) {
+      next(
+        new ApiError(
+          400,
+          "INVALID_IDEMPOTENCY_KEY",
+          "The Idempotency-Key header must contain a valid UUID.",
+        ),
+      );
+      return;
+    }
+
+    const idempotencyKey = parsedIdempotencyKey.data;
     try {
+      if (idempotencyKey) {
+        const existing = analysisRepository.getIdempotentAnalysisForUser(
+          userId,
+          idempotencyKey,
+          parsedRequest.data.inputText,
+        );
+        if (existing) {
+          response.status(200).json(existing);
+          return;
+        }
+      }
+
       const extraction = await analysisService(
         parsedRequest.data.inputText,
       );
@@ -152,9 +183,20 @@ export function createAnalysisController(
         parsedRequest.data.inputText,
         extraction,
         userId,
+        idempotencyKey,
       );
       response.status(200).json(body);
     } catch (error) {
+      if (error instanceof IdempotencyKeyConflictError) {
+        next(
+          new ApiError(
+            409,
+            "IDEMPOTENCY_KEY_REUSED",
+            "This submission key was already used for a different request. Edit the request and submit again.",
+          ),
+        );
+        return;
+      }
       next(error);
     }
   };

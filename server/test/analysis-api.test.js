@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -212,6 +213,18 @@ async function createUserSession(server, email = "owner@example.test") {
   return { cookie, user: body.user };
 }
 
+function postIdempotentAnalysis(server, cookie, inputText, idempotencyKey) {
+  return fetch(`${server.baseUrl}/api/v1/analyses`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      cookie,
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+    },
+    body: JSON.stringify({ inputText }),
+  });
+}
+
 test("POST returns original input and a mocked extraction", async (context) => {
   const inputText =
     "  I need a bakery website where customers can view products and place orders. \n";
@@ -337,6 +350,337 @@ test("POST returns original input and a mocked extraction", async (context) => {
   );
   assert.equal("priority" in body.extraction.candidates[0], false);
   assert.equal("evidenceSupport" in body.extraction.candidates[0], false);
+});
+
+test("idempotent sequential retries return the saved result without duplicate records", async (context) => {
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+  let analyzeCallCount = 0;
+  const server = await startTestServer(async (requestText) => {
+    analyzeCallCount += 1;
+    return createRiskExtraction(requestText);
+  });
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+  const idempotencyKey = "00000000-0000-4000-8000-000000000101";
+
+  const firstResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    idempotencyKey,
+  );
+  const first = await firstResponse.json();
+  const retryResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    idempotencyKey,
+  );
+  const retry = await retryResponse.json();
+
+  assert.equal(firstResponse.status, 200);
+  assert.equal(retryResponse.status, 200);
+  assert.equal(retry.id, first.id);
+  assert.equal(analyzeCallCount, 1);
+
+  const database = new DatabaseSync(server.databasePath);
+  const storedIdempotency = database
+    .prepare(
+      `SELECT request_fingerprint, analysis_id
+       FROM analysis_idempotency_records
+       WHERE user_id = ? AND key_hash = ?`,
+    )
+    .get(
+      user.id,
+      createHash("sha256").update(idempotencyKey).digest("hex"),
+    );
+  assert.equal(
+    storedIdempotency.request_fingerprint,
+    createHash("sha256").update(inputText).digest("hex"),
+  );
+  assert.equal(storedIdempotency.analysis_id, first.id);
+  assert.equal(
+    database
+      .prepare("SELECT COUNT(*) AS count FROM analyses WHERE user_id = ?")
+      .get(user.id).count,
+    1,
+  );
+  assert.equal(
+    database
+      .prepare(
+        "SELECT COUNT(*) AS count FROM analysis_review_items WHERE analysis_id = ?",
+      )
+      .get(first.id).count,
+    first.reviewItems.length,
+  );
+  assert.equal(
+    database
+      .prepare(
+        "SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND analysis_id = ?",
+      )
+      .get(user.id, first.id).count,
+    1,
+  );
+  database.close();
+});
+
+test("idempotency keys reject changed input without exposing a different result", async (context) => {
+  let analyzeCallCount = 0;
+  const server = await startTestServer(async (requestText) => {
+    analyzeCallCount += 1;
+    return createRiskExtraction(requestText);
+  });
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+  const idempotencyKey = "00000000-0000-4000-8000-000000000102";
+
+  const firstResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    "Staff can export confidential customer records.",
+    idempotencyKey,
+  );
+  const first = await firstResponse.json();
+  const changedResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    "Staff can archive confidential customer records.",
+    idempotencyKey,
+  );
+  const changed = await changedResponse.json();
+
+  assert.equal(firstResponse.status, 200);
+  assert.equal(changedResponse.status, 409);
+  assert.equal(changed.error.code, "IDEMPOTENCY_KEY_REUSED");
+  assert.equal(analyzeCallCount, 1);
+  assert.equal(
+    server.analysisRepository.getLatestForUser(user.id).id,
+    first.id,
+  );
+});
+
+test("malformed idempotency keys are rejected before analysis", async (context) => {
+  let analyzeCallCount = 0;
+  const server = await startTestServer(async (requestText) => {
+    analyzeCallCount += 1;
+    return createRiskExtraction(requestText);
+  });
+  context.after(() => server.close());
+  const { cookie } = await createUserSession(server);
+
+  const response = await postIdempotentAnalysis(
+    server,
+    cookie,
+    "Staff can export confidential customer records.",
+    "not-a-uuid",
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.equal(body.error.code, "INVALID_IDEMPOTENCY_KEY");
+  assert.equal(analyzeCallCount, 0);
+});
+
+test("idempotency keys are scoped to the authenticated user", async (context) => {
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+  const server = await startTestServer(async (requestText) =>
+    createRiskExtraction(requestText),
+  );
+  context.after(() => server.close());
+  const firstUser = await createUserSession(server, "first-owner@example.test");
+  const secondUser = await createUserSession(server, "second-owner@example.test");
+  const idempotencyKey = "00000000-0000-4000-8000-000000000103";
+
+  const firstResponse = await postIdempotentAnalysis(
+    server,
+    firstUser.cookie,
+    inputText,
+    idempotencyKey,
+  );
+  const secondResponse = await postIdempotentAnalysis(
+    server,
+    secondUser.cookie,
+    inputText,
+    idempotencyKey,
+  );
+  const first = await firstResponse.json();
+  const second = await secondResponse.json();
+
+  assert.equal(firstResponse.status, 200);
+  assert.equal(secondResponse.status, 200);
+  assert.notEqual(first.id, second.id);
+  assert.equal(
+    server.analysisRepository.getByIdForUser(first.id, secondUser.user.id),
+    null,
+  );
+  assert.equal(
+    server.analysisRepository.getByIdForUser(second.id, firstUser.user.id),
+    null,
+  );
+});
+
+test("concurrent same-key requests persist one analysis and return the same result", async (context) => {
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+  let analyzeCallCount = 0;
+  let releaseAnalysis;
+  let signalBothAnalyzing;
+  const analysisGate = new Promise((resolve) => {
+    releaseAnalysis = resolve;
+  });
+  const bothAnalyzing = new Promise((resolve) => {
+    signalBothAnalyzing = resolve;
+  });
+  const server = await startTestServer(async (requestText) => {
+    analyzeCallCount += 1;
+    if (analyzeCallCount === 2) {
+      signalBothAnalyzing();
+    }
+    await analysisGate;
+    return createRiskExtraction(requestText);
+  });
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+  const idempotencyKey = "00000000-0000-4000-8000-000000000104";
+  const responsesPromise = Promise.all([
+    postIdempotentAnalysis(server, cookie, inputText, idempotencyKey),
+    postIdempotentAnalysis(server, cookie, inputText, idempotencyKey),
+  ]);
+  await bothAnalyzing;
+  releaseAnalysis();
+  const responses = await responsesPromise;
+  const bodies = await Promise.all(responses.map((response) => response.json()));
+
+  assert.deepEqual(
+    responses.map((response) => response.status),
+    [200, 200],
+  );
+  assert.equal(bodies[0].id, bodies[1].id);
+  assert.equal(analyzeCallCount, 2);
+
+  const database = new DatabaseSync(server.databasePath);
+  assert.equal(
+    database
+      .prepare("SELECT COUNT(*) AS count FROM analyses WHERE user_id = ?")
+      .get(user.id).count,
+    1,
+  );
+  assert.equal(
+    database
+      .prepare("SELECT COUNT(*) AS count FROM analysis_idempotency_records WHERE user_id = ?")
+      .get(user.id).count,
+    1,
+  );
+  assert.equal(
+    database
+      .prepare(
+        "SELECT COUNT(*) AS count FROM notifications WHERE user_id = ?",
+      )
+      .get(user.id).count,
+    1,
+  );
+  database.close();
+});
+
+test("failed analysis can retry with the same key and committed results recover after a read failure", async (context) => {
+  const inputText =
+    "Staff can export reports containing confidential customer records.";
+  let shouldFail = true;
+  const server = await startTestServer(async (requestText) => {
+    if (shouldFail) {
+      shouldFail = false;
+      throw new Error("private analysis failure");
+    }
+    return createRiskExtraction(requestText);
+  });
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+  const idempotencyKey = "00000000-0000-4000-8000-000000000105";
+
+  const failedResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    idempotencyKey,
+  );
+  assert.equal(failedResponse.status, 500);
+  assert.equal(
+    server.analysisRepository.getLatestForUser(user.id),
+    null,
+  );
+  const failureDatabase = new DatabaseSync(server.databasePath);
+  assert.equal(
+    failureDatabase
+      .prepare("SELECT COUNT(*) AS count FROM analysis_idempotency_records")
+      .get().count,
+    0,
+  );
+  failureDatabase.close();
+
+  const retryResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    idempotencyKey,
+  );
+  assert.equal(retryResponse.status, 200);
+  const committed = await retryResponse.json();
+
+  const originalGetById = server.analysisRepository.getById.bind(
+    server.analysisRepository,
+  );
+  let failNextRead = true;
+  server.analysisRepository.getById = (analysisId) => {
+    if (failNextRead) {
+      failNextRead = false;
+      throw new Error("private post-commit read failure");
+    }
+    return originalGetById(analysisId);
+  };
+  const secondKey = "00000000-0000-4000-8000-000000000106";
+  const lostResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    secondKey,
+  );
+  assert.equal(lostResponse.status, 500);
+  assert.equal(
+    (await lostResponse.json()).error.code,
+    "INTERNAL_SERVER_ERROR",
+  );
+
+  const recoveredResponse = await postIdempotentAnalysis(
+    server,
+    cookie,
+    inputText,
+    secondKey,
+  );
+  assert.equal(recoveredResponse.status, 200);
+  const recovered = await recoveredResponse.json();
+
+  const database = new DatabaseSync(server.databasePath);
+  const savedRetry = database
+    .prepare(
+      `SELECT analysis_id
+       FROM analysis_idempotency_records
+       WHERE user_id = ? AND key_hash = ?`,
+    )
+    .get(
+      user.id,
+      createHash("sha256").update(secondKey).digest("hex"),
+    );
+  assert.equal(recovered.id, savedRetry.analysis_id);
+  assert.notEqual(recovered.id, committed.id);
+  assert.equal(
+    database
+      .prepare("SELECT COUNT(*) AS count FROM analyses WHERE user_id = ?")
+      .get(user.id).count,
+    2,
+  );
+  database.close();
 });
 
 test("latest analysis restores saved review decisions without calling Gemini", async (context) => {

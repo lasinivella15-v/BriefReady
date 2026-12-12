@@ -188,6 +188,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 describe("RequestInputCard analysis submission", () => {
@@ -235,7 +236,10 @@ describe("RequestInputCard analysis submission", () => {
       "Sending your request to BriefReady for analysis",
     );
     expect(mockedAnalyzeRequest).toHaveBeenCalledOnce();
-    expect(mockedAnalyzeRequest).toHaveBeenCalledWith(inputText);
+    expect(mockedAnalyzeRequest).toHaveBeenCalledWith(
+      inputText,
+      expect.any(String),
+    );
 
     const form = container.querySelector("form");
     expect(form).not.toBeNull();
@@ -438,6 +442,86 @@ describe("RequestInputCard analysis submission", () => {
     );
     expect(textarea.value).toBe(inputText);
     expect(textarea.getAttribute("aria-invalid")).toBe("false");
+  });
+
+  it("reuses the submission key after failure and rotates it on edits and success", async () => {
+    const randomUUID = vi
+      .fn()
+      .mockReturnValueOnce("00000000-0000-4000-8000-000000000001")
+      .mockReturnValueOnce("00000000-0000-4000-8000-000000000002")
+      .mockReturnValueOnce("00000000-0000-4000-8000-000000000003");
+    vi.stubGlobal("crypto", { randomUUID });
+    mockedAnalyzeRequest
+      .mockRejectedValueOnce(
+        new AnalysisRequestError(
+          "Could not connect to BriefReady. Check your connection and try again.",
+          "NETWORK_ERROR",
+          null,
+        ),
+      )
+      .mockResolvedValue(analysisResponse);
+
+    render(<RequestInputCard />);
+    await waitFor(() => {
+      expect(
+        (screen.getByRole("button", {
+          name: /analyse request/i,
+        }) as HTMLButtonElement).disabled,
+      ).toBe(false);
+    });
+
+    const textarea = screen.getByLabelText("Client request");
+    fireEvent.change(textarea, { target: { value: inputText } });
+    fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
+    await screen.findByRole("alert");
+    expect(mockedAnalyzeRequest).toHaveBeenNthCalledWith(
+      1,
+      inputText,
+      "00000000-0000-4000-8000-000000000001",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
+    await waitFor(() => {
+      expect(mockedAnalyzeRequest).toHaveBeenCalledTimes(2);
+    });
+    expect(mockedAnalyzeRequest).toHaveBeenNthCalledWith(
+      2,
+      inputText,
+      "00000000-0000-4000-8000-000000000001",
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("status").textContent).toContain(
+        "Analysis complete.",
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
+    await waitFor(() => {
+      expect(mockedAnalyzeRequest).toHaveBeenCalledTimes(3);
+    });
+    expect(mockedAnalyzeRequest).toHaveBeenNthCalledWith(
+      3,
+      inputText,
+      "00000000-0000-4000-8000-000000000002",
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("status").textContent).toContain(
+        "Analysis complete.",
+      );
+    });
+
+    const editedRequest = `${inputText} Please include a contact page.`;
+    fireEvent.change(textarea, { target: { value: editedRequest } });
+    fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
+    await waitFor(() => {
+      expect(mockedAnalyzeRequest).toHaveBeenCalledTimes(4);
+    });
+    expect(mockedAnalyzeRequest).toHaveBeenNthCalledWith(
+      4,
+      editedRequest,
+      "00000000-0000-4000-8000-000000000003",
+    );
+    expect(randomUUID).toHaveBeenCalledTimes(3);
   });
 
   it("marks the request invalid when the API rejects its validation", async () => {

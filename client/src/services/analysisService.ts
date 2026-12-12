@@ -78,6 +78,10 @@ const positionStatuses = [
 const apiErrorMessages = new Map<string, string>([
   ["VALIDATION_ERROR", "Please check your request and try again."],
   [
+    "IDEMPOTENCY_KEY_REUSED",
+    "This submission key was already used for a different request. Edit the request and submit again.",
+  ],
+  [
     "GEMINI_NOT_CONFIGURED",
     "Analysis is temporarily unavailable. Please try again later.",
   ],
@@ -923,10 +927,20 @@ function jsonRequest(
 
 export async function analyzeRequest(
   inputText: string,
+  idempotencyKey?: string,
 ): Promise<PersistedAnalysisResponse> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (idempotencyKey) {
+    headers["Idempotency-Key"] = idempotencyKey;
+  }
   const { body, status } = await requestJson(
     endpoint,
-    jsonRequest("POST", { inputText }),
+    {
+      ...jsonRequest("POST", { inputText }),
+      headers,
+    },
   );
 
   if (!isPersistedAnalysisResponse(body, inputText)) {

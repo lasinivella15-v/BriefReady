@@ -140,7 +140,7 @@ test("migrates a legacy analysis database without changing or claiming its rows"
 
     assert.ok(columns.includes("user_id"));
     assert.equal(row.user_id, null);
-    assert.deepEqual(migrations, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.deepEqual(migrations, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     assert.equal(checklistCount, 0);
     assert.equal(reviewCount, 1);
     assert.equal(reviewEventCount, 0);
@@ -273,7 +273,7 @@ test("fresh schema enforces foreign keys, unique emails, and nullable legacy own
     assert.equal(
       database.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get()
         .count,
-      9,
+      10,
     );
   } finally {
     database.close();
@@ -331,6 +331,114 @@ test("migration 9 is recorded once and creates risk review tables, index, and im
         .applied_at,
       migration.applied_at,
     );
+  } finally {
+    database.close();
+  }
+});
+
+test("migration 10 stores idempotency records with user-scoped unique keys", () => {
+  const database = new DatabaseSync(":memory:");
+
+  try {
+    migrateDatabase(database);
+    const migration = database
+      .prepare("SELECT name FROM schema_migrations WHERE version = 10")
+      .get();
+    assert.equal(migration.name, "add-analysis-idempotency-records");
+    insertUser(
+      database,
+      "idempotency-user-1",
+      "idempotency-1@example.test",
+      "$argon2id$v=19$m=65536,t=3,p=4$salt$hash",
+    );
+    insertUser(
+      database,
+      "idempotency-user-2",
+      "idempotency-2@example.test",
+      "$argon2id$v=19$m=65536,t=3,p=4$salt$hash",
+    );
+    database
+      .prepare(
+        "INSERT INTO analyses (id, input_text, extraction_json, created_at, user_id) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        "idempotency-analysis-1",
+        "Existing request",
+        '{"candidates":[]}',
+        "2026-12-10T00:00:00.000Z",
+        "idempotency-user-1",
+      );
+    database
+      .prepare(
+        "INSERT INTO analyses (id, input_text, extraction_json, created_at, user_id) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        "idempotency-analysis-2",
+        "Other user's request",
+        '{"candidates":[]}',
+        "2026-12-10T00:00:00.000Z",
+        "idempotency-user-2",
+      );
+    database
+      .prepare(
+        "INSERT INTO analyses (id, input_text, extraction_json, created_at, user_id) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        "idempotency-analysis-3",
+        "Another request",
+        '{"candidates":[]}',
+        "2026-12-10T00:00:00.000Z",
+        "idempotency-user-1",
+      );
+
+    const insertIdempotencyRecord = database.prepare(
+      `INSERT INTO analysis_idempotency_records
+         (user_id, key_hash, request_fingerprint, analysis_id, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+    const keyHash = "a".repeat(64);
+    insertIdempotencyRecord.run(
+      "idempotency-user-1",
+      keyHash,
+      "b".repeat(64),
+      "idempotency-analysis-1",
+      "2026-12-10T00:00:00.000Z",
+    );
+    insertIdempotencyRecord.run(
+      "idempotency-user-2",
+      keyHash,
+      "c".repeat(64),
+      "idempotency-analysis-2",
+      "2026-12-10T00:00:00.000Z",
+    );
+
+    assert.throws(
+      () =>
+        insertIdempotencyRecord.run(
+          "idempotency-user-1",
+          keyHash,
+          "d".repeat(64),
+          "idempotency-analysis-3",
+          "2026-12-10T00:00:00.000Z",
+        ),
+      /UNIQUE constraint failed/,
+    );
+    assert.equal(
+      database
+        .prepare(
+          "SELECT COUNT(*) AS count FROM analysis_idempotency_records WHERE key_hash = ?",
+        )
+        .get(keyHash).count,
+      2,
+    );
+    migrateDatabase(database);
+    assert.equal(
+      database
+        .prepare("SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 10")
+        .get().count,
+      1,
+    );
+    assert.deepEqual(database.prepare("PRAGMA foreign_key_check").all(), []);
   } finally {
     database.close();
   }
@@ -610,7 +718,9 @@ test("migration 9 rolls back all schema changes when migration recording fails",
       DROP TRIGGER analysis_risk_finding_review_events_no_delete;
       DROP TABLE analysis_risk_finding_review_events;
       DROP TABLE analysis_risk_finding_reviews;
+      DROP TABLE analysis_idempotency_records;
       DELETE FROM schema_migrations WHERE version = 9;
+      DELETE FROM schema_migrations WHERE version = 10;
       CREATE TRIGGER fail_risk_review_migration_record
         BEFORE INSERT ON schema_migrations
         WHEN NEW.version = 9
@@ -697,6 +807,8 @@ test("migration 8 adds persistent reset rate limits without changing version 7 u
     versionSevenDatabase.exec(`
       DROP TABLE analysis_risk_finding_review_events;
       DROP TABLE analysis_risk_finding_reviews;
+      DROP TABLE analysis_idempotency_records;
+      DELETE FROM schema_migrations WHERE version = 10;
       DELETE FROM schema_migrations WHERE version = 9;
       DROP TABLE password_reset_rate_limits;
       DELETE FROM schema_migrations WHERE version = 8;
@@ -726,7 +838,7 @@ test("migration 8 adds persistent reset rate limits without changing version 7 u
       .get().count;
     upgradedDatabase.close();
 
-    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     assert.equal(preservedRows.users.length, 1);
     assert.equal(preservedRows.sessions.length, 1);
     assert.equal(preservedRows.analyses[0].id, "preserved-analysis");

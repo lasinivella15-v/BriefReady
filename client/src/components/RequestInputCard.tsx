@@ -47,6 +47,7 @@ export default function RequestInputCard() {
   const [reviewHistoryError, setReviewHistoryError] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const submissionInProgressRef = useRef(false);
+  const idempotencyKeyRef = useRef<string | null>(null);
   const reviewSaveInProgressRef = useRef(false);
   const isBusy = isRestoring || isSubmitting || isSavingReview;
   const textareaDescriptionIds = [
@@ -175,7 +176,11 @@ export default function RequestInputCard() {
     setIsSubmitting(true);
 
     try {
-      const result = await analyzeRequest(request);
+      const idempotencyKey =
+        idempotencyKeyRef.current ?? window.crypto.randomUUID();
+      idempotencyKeyRef.current = idempotencyKey;
+      const result = await analyzeRequest(request, idempotencyKey);
+      idempotencyKeyRef.current = null;
       setAnalysis(result);
       setReviewItems(restoreReviewItems(result));
       setReviewHistory([]);
@@ -214,6 +219,7 @@ export default function RequestInputCard() {
 
   function handleRequestChange(value: string) {
     setRequest(value);
+    idempotencyKeyRef.current = null;
     setSubmissionMessage("");
     setServerErrorMessage("");
     setPersistenceErrorMessage("");
@@ -226,6 +232,7 @@ export default function RequestInputCard() {
 
   function handleSampleRequest() {
     setRequest(sampleRequest);
+    idempotencyKeyRef.current = null;
     setValidationMessage("");
     setSubmissionMessage("");
     setServerErrorMessage("");
@@ -237,6 +244,7 @@ export default function RequestInputCard() {
 
   function handleClearRequest() {
     setRequest("");
+    idempotencyKeyRef.current = null;
     setValidationMessage("");
     setSubmissionMessage("");
     setServerErrorMessage("");
