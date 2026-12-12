@@ -234,6 +234,18 @@ describe("analysis export formatting", () => {
           relatedSections: ["requirements" as const, "deliverables" as const],
           requiresHumanReview: true as const,
         },
+        {
+          id: "quality-vague-language",
+          kind: "vague_language" as const,
+          summary: "The expected order fulfilment process is unclear.",
+          sourceReferences: [orderEvidence],
+          relatedCandidateTemporaryIds: ["candidate-1"],
+          relatedRequirementIds: ["req-browse"],
+          relatedDeliverableIds: [],
+          relatedClarificationIds: ["clarification-catalogue"],
+          relatedSections: ["requirements" as const],
+          requiresHumanReview: true as const,
+        },
       ],
       risks: [
         {
@@ -260,6 +272,7 @@ describe("analysis export formatting", () => {
     );
 
     expect(report).toContain("AI suggestions requiring human review");
+    expect(report).toContain("### Potentially vague language");
     expect(report).toContain("Order placement may need a classified requirement.");
     expect(report).toContain("Related candidate IDs: candidate-1");
     expect(report).toContain("Related requirement IDs: req-browse");

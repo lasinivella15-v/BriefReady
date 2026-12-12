@@ -25,6 +25,7 @@ import type {
   QualityFindingV1,
   QualityFindingKind,
   QualityReviewSection,
+  RiskFindingV1,
 } from "../types/qualityReview";
 import type {
   CreatedClientInvitation,
@@ -210,6 +211,47 @@ function isSourceEvidenceReferences(
     value.every((reference) =>
       isSourceEvidenceReference(reference, inputText),
     )
+  );
+}
+
+function isRiskFindingV1(
+  value: unknown,
+  inputText: string,
+): value is RiskFindingV1 {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      "id",
+      "title",
+      "explanation",
+      "sourceReferences",
+      "suggestedMitigations",
+      "origin",
+      "requiresHumanReview",
+    ]) &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    value.id.length <= 64 &&
+    value.id.trim().length > 0 &&
+    typeof value.title === "string" &&
+    value.title.trim().length > 0 &&
+    value.title.trim().length <= 160 &&
+    typeof value.explanation === "string" &&
+    value.explanation.trim().length > 0 &&
+    value.explanation.trim().length <= 1_000 &&
+    isSourceEvidenceReferences(value.sourceReferences, inputText) &&
+    value.sourceReferences.length > 0 &&
+    Array.isArray(value.suggestedMitigations) &&
+    value.suggestedMitigations.length > 0 &&
+    value.suggestedMitigations.length <= 8 &&
+    value.suggestedMitigations.every(
+      (mitigation: unknown) =>
+        typeof mitigation === "string" &&
+        mitigation.trim().length > 0 &&
+        mitigation.trim().length <= 500,
+    ) &&
+    value.origin === "ai_generated" &&
+    value.requiresHumanReview === true
   );
 }
 
@@ -491,9 +533,14 @@ function isAnalysisQualityReviewV1(
   candidates: ReadonlySet<string>,
   output: AnalysisOutputV1,
 ): value is AnalysisQualityReviewV1 {
+  const hasRisks = isRecord(value) && Object.hasOwn(value, "risks");
   if (
     !isRecord(value) ||
-    !hasExactKeys(value, ["version", "findings"]) ||
+    !hasExactKeys(value, [
+      "version",
+      "findings",
+      ...(hasRisks ? ["risks"] : []),
+    ]) ||
     value.version !== 1 ||
     !Array.isArray(value.findings) ||
     value.findings.length > 40
@@ -521,6 +568,7 @@ function isAnalysisQualityReviewV1(
     "potential_conflict",
     "missing_information",
     "cross_section_inconsistency",
+    "vague_language",
   ] as const satisfies readonly QualityFindingKind[];
   const sections = [
     "projectBrief",
@@ -528,7 +576,7 @@ function isAnalysisQualityReviewV1(
     "deliverables",
   ] as const satisfies readonly QualityReviewSection[];
 
-  return value.findings.every((finding: unknown): finding is QualityFindingV1 => {
+  const findingsValid = value.findings.every((finding: unknown): finding is QualityFindingV1 => {
     if (
       !isRecord(finding) ||
       !hasExactKeys(finding, [
@@ -599,6 +647,8 @@ function isAnalysisQualityReviewV1(
     if (
       (finding.kind === "potential_omission" &&
         finding.sourceReferences.length === 0) ||
+      (finding.kind === "vague_language" &&
+        finding.sourceReferences.length === 0) ||
       (finding.kind === "potential_conflict" &&
         finding.sourceReferences.length < 2) ||
       (finding.kind === "missing_information" &&
@@ -611,6 +661,30 @@ function isAnalysisQualityReviewV1(
       return false;
     }
 
+    return true;
+  });
+  if (!findingsValid) {
+    return false;
+  }
+
+  if (!hasRisks) {
+    return true;
+  }
+
+  if (!Array.isArray(value.risks) || value.risks.length > 40) {
+    return false;
+  }
+
+  return value.risks.every((risk: unknown) => {
+    if (
+      !isRiskFindingV1(risk, inputText) ||
+      findingIds.has(risk.id) ||
+      outputIds.has(risk.id)
+    ) {
+      return false;
+    }
+
+    findingIds.add(risk.id);
     return true;
   });
 }

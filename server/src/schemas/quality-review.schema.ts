@@ -19,25 +19,43 @@ const sourceEvidenceReferenceSchema: z.ZodType<SourceEvidenceReference> = z
   })
   .strict();
 
+const qualityFindingFields = {
+  id: z.string().min(1).max(64),
+  summary: z.string().min(1).max(1_000),
+  sourceReferences: z.array(sourceEvidenceReferenceSchema).max(20),
+  relatedCandidateTemporaryIds: z.array(z.string().min(1).max(64)).max(40),
+  relatedRequirementIds: z.array(z.string().min(1).max(64)).max(40),
+  relatedDeliverableIds: z.array(z.string().min(1).max(64)).max(40),
+  relatedClarificationIds: z.array(z.string().min(1).max(64)).max(40),
+  relatedSections: z
+    .array(z.enum(["projectBrief", "requirements", "deliverables"]))
+    .max(3),
+  requiresHumanReview: z.literal(true),
+};
+
 const qualityFindingSchema: z.ZodType<QualityFindingV1> = z
   .object({
-    id: z.string().min(1).max(64),
+    ...qualityFindingFields,
     kind: z.enum([
       "potential_omission",
       "potential_conflict",
       "missing_information",
       "cross_section_inconsistency",
+      "vague_language",
     ]),
-    summary: z.string().min(1).max(1_000),
-    sourceReferences: z.array(sourceEvidenceReferenceSchema).max(20),
-    relatedCandidateTemporaryIds: z.array(z.string().min(1).max(64)).max(40),
-    relatedRequirementIds: z.array(z.string().min(1).max(64)).max(40),
-    relatedDeliverableIds: z.array(z.string().min(1).max(64)).max(40),
-    relatedClarificationIds: z.array(z.string().min(1).max(64)).max(40),
-    relatedSections: z
-      .array(z.enum(["projectBrief", "requirements", "deliverables"]))
-      .max(3),
-    requiresHumanReview: z.literal(true),
+  })
+  .strict();
+
+const generatedQualityFindingSchema = z
+  .object({
+    ...qualityFindingFields,
+    kind: z.enum([
+      "potential_omission",
+      "potential_conflict",
+      "missing_information",
+      "cross_section_inconsistency",
+      "vague_language",
+    ]),
   })
   .strict();
 
@@ -71,10 +89,13 @@ const analysisQualityReviewObjectSchema = z
 export const analysisQualityReviewV1Schema: z.ZodType<AnalysisQualityReviewV1> =
   analysisQualityReviewObjectSchema;
 
-export const generatedAnalysisQualityReviewV1Schema =
-  analysisQualityReviewObjectSchema.extend({
+export const generatedAnalysisQualityReviewV1Schema = z
+  .object({
+    version: z.literal(1),
+    findings: z.array(generatedQualityFindingSchema).max(40),
     risks: z.array(riskFindingSchema).max(40),
-  });
+  })
+  .strict();
 
 function addIssue(
   context: z.RefinementCtx,
@@ -98,6 +119,7 @@ export function createValidatedAnalysisQualityReviewSchema(
   originalInputText: string,
   candidates: readonly RequirementCandidate[],
   analysisOutput: AnalysisOutputV1,
+  validationMode: "persisted" | "generated" = "persisted",
 ) {
   const candidateIds = new Set(
     candidates.map((candidate) => candidate.temporaryId),
@@ -119,6 +141,7 @@ export function createValidatedAnalysisQualityReviewSchema(
 
   return analysisQualityReviewV1Schema.superRefine((review, context) => {
     const findingIds = new Set<string>();
+    const vagueFindingKeys = new Set<string>();
     review.findings.forEach((finding, index) => {
       const path = ["findings", index] as (string | number)[];
       if (findingIds.has(finding.id) || outputIds.has(finding.id)) {
@@ -171,6 +194,64 @@ export function createValidatedAnalysisQualityReviewSchema(
           [...path, "sourceReferences"],
           "Potential omissions must reference the original request.",
         );
+      }
+      if (
+        finding.kind === "vague_language" &&
+        finding.sourceReferences.length === 0
+      ) {
+        addIssue(
+          context,
+          [...path, "sourceReferences"],
+          "Vague-language findings must reference the original request.",
+        );
+      }
+      if (finding.kind === "vague_language" && validationMode === "generated") {
+        if (finding.relatedClarificationIds.length === 0) {
+          addIssue(
+            context,
+            [...path, "relatedClarificationIds"],
+            "Vague-language findings must link to a clarification question.",
+          );
+        } else if (
+          finding.relatedRequirementIds.length > 0 &&
+          !finding.relatedClarificationIds.some((clarificationId) => {
+            const clarification = analysisOutput.clarifications.find(
+              (item) => item.id === clarificationId,
+            );
+            return clarification?.relatedRequirementIds.some((requirementId) =>
+              finding.relatedRequirementIds.includes(requirementId),
+            );
+          })
+        ) {
+          addIssue(
+            context,
+            [...path, "relatedClarificationIds"],
+            "Vague-language findings must link to a clarification for a related requirement.",
+          );
+        }
+
+        const duplicateKey = JSON.stringify({
+          sourceSpans: finding.sourceReferences
+            .map(({ startPosition, endPosition }) => ({
+              startPosition,
+              endPosition,
+            }))
+            .sort(
+              (referenceA, referenceB) =>
+                referenceA.startPosition - referenceB.startPosition ||
+                referenceA.endPosition - referenceB.endPosition,
+            ),
+          candidateIds: [...finding.relatedCandidateTemporaryIds].sort(),
+          requirementIds: [...finding.relatedRequirementIds].sort(),
+        });
+        if (vagueFindingKeys.has(duplicateKey)) {
+          addIssue(
+            context,
+            path,
+            "Duplicate vague-language findings are not allowed.",
+          );
+        }
+        vagueFindingKeys.add(duplicateKey);
       }
       if (
         finding.kind === "potential_conflict" &&

@@ -97,6 +97,24 @@ describe("AnalysisQualityReport risk findings", () => {
           relatedSections: [],
           requiresHumanReview: true,
         },
+        {
+          id: "quality-vague-language",
+          kind: "vague_language",
+          summary: "The expected storage behavior is not clearly defined.",
+          sourceReferences: [
+            {
+              quotation,
+              startPosition: 0,
+              endPosition: quotation.length,
+            },
+          ],
+          relatedCandidateTemporaryIds: [],
+          relatedRequirementIds: [],
+          relatedDeliverableIds: [],
+          relatedClarificationIds: [],
+          relatedSections: ["requirements"],
+          requiresHumanReview: true,
+        },
       ],
       risks: [risk],
     };
@@ -113,8 +131,11 @@ describe("AnalysisQualityReport risk findings", () => {
     const qualityCard = within(report)
       .getByRole("heading", { level: 4, name: "Potentially missed requirement" })
       .closest("article");
+    const vagueLanguageCard = within(report)
+      .getByRole("heading", { level: 4, name: "Potentially vague language" })
+      .closest("article");
 
-    if (!riskCard || !qualityCard) {
+    if (!riskCard || !qualityCard || !vagueLanguageCard) {
       throw new Error("Both quality and risk cards should render.");
     }
 
@@ -134,6 +155,9 @@ describe("AnalysisQualityReport risk findings", () => {
     ).toBeTruthy();
     expect(riskCard.classList.contains("br-output-risk-card")).toBe(true);
     expect(qualityCard.classList.contains("br-output-risk-card")).toBe(false);
+    expect(vagueLanguageCard.classList.contains("br-output-risk-card")).toBe(
+      false,
+    );
   });
 
   it("renders multiple risk findings", () => {

@@ -14,6 +14,7 @@ const findingLabels: Record<QualityFindingV1["kind"], string> = {
   potential_conflict: "Possible conflicting statements",
   missing_information: "Information to clarify",
   cross_section_inconsistency: "Possible section inconsistency",
+  vague_language: "Potentially vague language",
 };
 
 const sectionLabels: Record<

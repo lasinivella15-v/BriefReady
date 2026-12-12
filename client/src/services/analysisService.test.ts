@@ -15,6 +15,7 @@ import {
   updateRiskFindingReviewNote,
 } from "./analysisService";
 import type { PersistedAnalysisResponse } from "../types/analysis";
+import type { RiskFindingV1 } from "../types/qualityReview";
 
 const inputText = "  Users can reset a forgotten password by email.  ";
 const responseBody: PersistedAnalysisResponse = {
@@ -108,6 +109,32 @@ function createAnalysisOutput() {
   };
 }
 
+function createRiskFinding(
+  overrides: Partial<RiskFindingV1> = {},
+): RiskFindingV1 {
+  const quotation = "forgotten password";
+  const startPosition = inputText.indexOf(quotation);
+  return {
+    id: "risk-password-reset",
+    title: "Password-reset requests need a safe recovery path",
+    explanation:
+      "The password-reset flow should avoid exposing account access to unauthorized users.",
+    sourceReferences: [
+      {
+        quotation,
+        startPosition,
+        endPosition: startPosition + quotation.length,
+      },
+    ],
+    suggestedMitigations: [
+      "Review the recovery flow with the project owner.",
+    ],
+    origin: "ai_generated",
+    requiresHumanReview: true,
+    ...overrides,
+  };
+}
+
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -179,6 +206,226 @@ describe("analyzeRequest", () => {
     expect(body.extraction.qualityReview.findings[0].requiresHumanReview).toBe(
       true,
     );
+  });
+
+  it("accepts vague-language findings with exact evidence and preserves older findings", async () => {
+    const output = createAnalysisOutput();
+    const quotation = "forgotten password";
+    const startPosition = inputText.indexOf(quotation);
+    const vagueFinding = {
+      id: "quality-vague-language",
+      kind: "vague_language" as const,
+      summary: "The expected password-reset experience is unclear.",
+      sourceReferences: [
+        {
+          quotation,
+          startPosition,
+          endPosition: startPosition + quotation.length,
+        },
+      ],
+      relatedCandidateTemporaryIds: ["candidate-1"],
+      relatedRequirementIds: ["requirement-1"],
+      relatedDeliverableIds: [],
+      relatedClarificationIds: [],
+      relatedSections: ["requirements" as const],
+      requiresHumanReview: true as const,
+    };
+    const validBody = {
+      ...responseBody,
+      extraction: {
+        ...responseBody.extraction,
+        analysisOutput: output,
+        qualityReview: { version: 1 as const, findings: [vagueFinding] },
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(validBody, 200)),
+    );
+    await expect(analyzeRequest(inputText)).resolves.toEqual(validBody);
+
+    const legacyBody = {
+      ...validBody,
+      extraction: {
+        ...validBody.extraction,
+        qualityReview: {
+          version: 1 as const,
+          findings: [{ ...vagueFinding, kind: "potential_omission" as const }],
+        },
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(legacyBody, 200)),
+    );
+    await expect(analyzeRequest(inputText)).resolves.toEqual(legacyBody);
+
+    const invalidFindings = [
+      { ...vagueFinding, sourceReferences: [] },
+      {
+        ...vagueFinding,
+        sourceReferences: [
+          { ...vagueFinding.sourceReferences[0], quotation: "not in request" },
+        ],
+      },
+      {
+        ...vagueFinding,
+        sourceReferences: [
+          {
+            ...vagueFinding.sourceReferences[0],
+            startPosition: startPosition + 1,
+          },
+        ],
+      },
+    ];
+    for (const finding of invalidFindings) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          jsonResponse(
+            {
+              ...validBody,
+              extraction: {
+                ...validBody.extraction,
+                qualityReview: { version: 1, findings: [finding] },
+              },
+            },
+            200,
+          ),
+        ),
+      );
+      await expect(analyzeRequest(inputText)).rejects.toMatchObject({
+        code: "INVALID_RESPONSE",
+        status: 200,
+      });
+    }
+  });
+
+  it("accepts vague-language findings and existing risks together", async () => {
+    const output = createAnalysisOutput();
+    const quotation = "forgotten password";
+    const startPosition = inputText.indexOf(quotation);
+    const vagueFinding = {
+      id: "quality-vague-language",
+      kind: "vague_language" as const,
+      summary: "The expected password-reset experience is unclear.",
+      sourceReferences: [
+        {
+          quotation,
+          startPosition,
+          endPosition: startPosition + quotation.length,
+        },
+      ],
+      relatedCandidateTemporaryIds: ["candidate-1"],
+      relatedRequirementIds: ["requirement-1"],
+      relatedDeliverableIds: [],
+      relatedClarificationIds: ["clarification-1"],
+      relatedSections: ["requirements" as const],
+      requiresHumanReview: true as const,
+    };
+    const existingFinding = {
+      ...vagueFinding,
+      id: "quality-omission",
+      kind: "potential_omission" as const,
+      summary: "A possible requirement may be missing.",
+    };
+    const risk = createRiskFinding();
+    const body = {
+      ...responseBody,
+      extraction: {
+        ...responseBody.extraction,
+        analysisOutput: output,
+        qualityReview: {
+          version: 1 as const,
+          findings: [existingFinding, vagueFinding],
+          risks: [risk],
+        },
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(body, 200)),
+    );
+
+    await expect(analyzeRequest(inputText)).resolves.toEqual(body);
+    expect(body.extraction.qualityReview.findings[0].kind).toBe(
+      "potential_omission",
+    );
+    expect(body.extraction.qualityReview.findings[1].kind).toBe(
+      "vague_language",
+    );
+    expect(body.extraction.qualityReview.risks[0].id).toBe(risk.id);
+  });
+
+  it("accepts legacy quality reports without the optional risks array", async () => {
+    const body = {
+      ...responseBody,
+      extraction: {
+        ...responseBody.extraction,
+        analysisOutput: createAnalysisOutput(),
+        qualityReview: { version: 1 as const, findings: [] },
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(body, 200)),
+    );
+
+    await expect(analyzeRequest(inputText)).resolves.toEqual(body);
+  });
+
+  it("rejects malformed or unknown risk fields", async () => {
+    const output = createAnalysisOutput();
+    const risk = createRiskFinding();
+    const validReview = {
+      version: 1,
+      findings: [],
+      risks: [risk],
+    };
+    const invalidReviews: unknown[] = [
+      { ...validReview, risks: "not-an-array" },
+      {
+        ...validReview,
+        risks: [{ ...risk, origin: "client_confirmed" }],
+      },
+      {
+        ...validReview,
+        risks: [
+          {
+            ...risk,
+            sourceReferences: [
+              { ...risk.sourceReferences[0], endPosition: inputText.length },
+            ],
+          },
+        ],
+      },
+      { ...validReview, risks: [{ ...risk, suggestedMitigations: [] }] },
+      { ...validReview, risks: [{ ...risk, unexpected: true }] },
+      { ...validReview, unexpected: true },
+    ];
+
+    for (const qualityReview of invalidReviews) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          jsonResponse(
+            {
+              ...responseBody,
+              extraction: {
+                ...responseBody.extraction,
+                analysisOutput: output,
+                qualityReview,
+              },
+            },
+            200,
+          ),
+        ),
+      );
+      await expect(analyzeRequest(inputText)).rejects.toMatchObject({
+        code: "INVALID_RESPONSE",
+        status: 200,
+      });
+    }
   });
 
   it("rejects ungrounded quality findings and does not allow reports on legacy records", async () => {

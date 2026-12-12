@@ -488,6 +488,102 @@ test("quality findings require grounded evidence, valid links, and human review"
   );
 });
 
+test("vague-language findings require evidence and a linked clarification during generation", () => {
+  const persistedSchema = createValidatedPersistedExtractionSchema(originalInputText);
+  const quotation = "reset their passwords";
+  const startPosition = originalInputText.indexOf(quotation);
+  const finding = {
+    id: "quality-vague-language",
+    kind: "vague_language",
+    summary: "The expected password-reset experience is not specified.",
+    sourceReferences: [
+      {
+        quotation,
+        startPosition,
+        endPosition: startPosition + quotation.length,
+      },
+    ],
+    relatedCandidateTemporaryIds: ["candidate-1"],
+    relatedRequirementIds: ["requirement-1"],
+    relatedDeliverableIds: [],
+    relatedClarificationIds: ["clarification-1"],
+    relatedSections: ["requirements"],
+    requiresHumanReview: true,
+  };
+  const extraction = {
+    candidates: [createPersistedCandidate()],
+    analysisOutput: createAnalysisOutput(),
+    qualityReview: { version: 1, findings: [finding] },
+  };
+
+  assert.equal(persistedSchema.safeParse(extraction).success, true);
+
+  const invalidFindings = [
+    { ...finding, sourceReferences: [] },
+    {
+      ...finding,
+      sourceReferences: [
+        { ...finding.sourceReferences[0], quotation: "not in the request" },
+      ],
+    },
+    {
+      ...finding,
+      sourceReferences: [
+        { ...finding.sourceReferences[0], startPosition: startPosition + 1 },
+      ],
+    },
+  ];
+  for (const invalidFinding of invalidFindings) {
+    assert.equal(
+      persistedSchema.safeParse({
+        ...extraction,
+        qualityReview: { version: 1, findings: [invalidFinding] },
+      }).success,
+      false,
+    );
+  }
+
+  const generatedResponse = {
+    candidates: [createCandidate()],
+    analysisOutput: createAnalysisOutput(),
+    qualityReview: { version: 1, findings: [finding], risks: [] },
+  };
+  assert.equal(
+    createValidatedGeminiAnalysisSchema(originalInputText)
+      .safeParse(generatedResponse).success,
+    true,
+  );
+  assert.equal(
+    createValidatedGeminiAnalysisSchema(originalInputText)
+      .safeParse({
+        ...generatedResponse,
+        qualityReview: {
+          ...generatedResponse.qualityReview,
+          findings: [{ ...finding, relatedClarificationIds: [] }],
+        },
+      }).success,
+    false,
+  );
+  assert.equal(
+    createValidatedGeminiAnalysisSchema(originalInputText)
+      .safeParse({
+        ...generatedResponse,
+        qualityReview: {
+          ...generatedResponse.qualityReview,
+          findings: [
+            finding,
+            {
+              ...finding,
+              id: "quality-vague-duplicate",
+              summary: "The password-reset experience is unspecified.",
+            },
+          ],
+        },
+      }).success,
+    false,
+  );
+});
+
 test("accepts a complete evidence-backed AI risk finding", () => {
   const schema = createValidatedPersistedExtractionSchema(originalInputText);
   const risk = createRiskFinding();
@@ -592,7 +688,31 @@ test("rejects malformed or non-reviewable risk findings", () => {
 
 test("accepts existing quality reports without the optional risks array", () => {
   const schema = createValidatedPersistedExtractionSchema(originalInputText);
-  const legacyReport = { version: 1, findings: [] };
+  const quotation = "reset their passwords";
+  const startPosition = originalInputText.indexOf(quotation);
+  const legacyReport = {
+    version: 1,
+    findings: [
+      {
+        id: "quality-legacy",
+        kind: "potential_omission",
+        summary: "A possible requirement may be missing.",
+        sourceReferences: [
+          {
+            quotation,
+            startPosition,
+            endPosition: startPosition + quotation.length,
+          },
+        ],
+        relatedCandidateTemporaryIds: ["candidate-1"],
+        relatedRequirementIds: ["requirement-1"],
+        relatedDeliverableIds: [],
+        relatedClarificationIds: [],
+        relatedSections: ["requirements"],
+        requiresHumanReview: true,
+      },
+    ],
+  };
   const result = schema.safeParse({
     candidates: [createPersistedCandidate()],
     analysisOutput: createAnalysisOutput(),

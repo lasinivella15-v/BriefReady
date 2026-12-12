@@ -4,7 +4,8 @@ export type QualityFindingKind =
   | "potential_omission"
   | "potential_conflict"
   | "missing_information"
-  | "cross_section_inconsistency";
+  | "cross_section_inconsistency"
+  | "vague_language";
 
 export type QualityReviewSection =
   | "projectBrief"

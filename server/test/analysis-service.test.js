@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAnalysisService } from "../dist/services/analysis.service.js";
+import { geminiSystemInstruction } from "../dist/services/gemini-requirement-extraction.service.js";
 
 const inputText =
   "I need a bakery website where customers can view products and place orders.";
@@ -135,6 +136,76 @@ function createProviderError(status, retryAfter) {
   );
 }
 
+function createVagueLanguageResponse(
+  input,
+  requirementText,
+  clarificationQuestion = null,
+) {
+  const base = createValidResponse();
+  const candidateId = "candidate-vague";
+  const requirementId = "requirement-vague";
+  const clarificationId = "clarification-vague";
+  const startPosition = input.indexOf(requirementText);
+  assert.notEqual(startPosition, -1);
+  const candidate = createValidCandidate({
+    temporaryId: candidateId,
+    description: requirementText,
+    category: "Non-functional Requirement",
+    statementNature: "Explicit Statement",
+    sourceQuotation: requirementText,
+    startPosition,
+    endPosition: startPosition + requirementText.length,
+    explanation: "The request explicitly describes this quality expectation.",
+  });
+  const requirement = {
+    id: requirementId,
+    candidateTemporaryId: candidateId,
+    description: requirementText,
+    category: "Non-functional",
+    statementNature: "fact",
+    sourceReferences: [createEvidence(input, requirementText)],
+    requiresHumanReview: false,
+  };
+  const clarifications = clarificationQuestion
+    ? [
+        {
+          id: clarificationId,
+          question: clarificationQuestion,
+          relatedRequirementIds: [requirementId],
+          sourceReferences: [createEvidence(input, requirementText)],
+          reason: "The phrase leaves a material quality criterion undefined.",
+        },
+      ]
+    : [];
+  const findings = clarificationQuestion
+    ? [
+        {
+          id: "quality-vague-language",
+          kind: "vague_language",
+          summary: "The requested performance level is not defined.",
+          sourceReferences: [{ quotation: requirementText }],
+          relatedCandidateTemporaryIds: [candidateId],
+          relatedRequirementIds: [requirementId],
+          relatedDeliverableIds: [],
+          relatedClarificationIds: [clarificationId],
+          relatedSections: ["requirements"],
+          requiresHumanReview: true,
+        },
+      ]
+    : [];
+
+  return {
+    ...base,
+    candidates: [...base.candidates, candidate],
+    analysisOutput: {
+      ...base.analysisOutput,
+      requirements: [...base.analysisOutput.requirements, requirement],
+      clarifications,
+    },
+    qualityReview: { version: 1, findings, risks: [] },
+  };
+}
+
 test("missing API key fails without invoking Gemini", async () => {
   let called = false;
   const analyze = createAnalysisService({
@@ -150,6 +221,35 @@ test("missing API key fails without invoking Gemini", async () => {
     statusCode: 503,
   });
   assert.equal(called, false);
+});
+
+test("Gemini guidance evaluates vague terms by context, not word matching", () => {
+  for (const phrase of [
+    "fast",
+    "secure",
+    "user-friendly",
+    "reliable",
+    "easy to use",
+    "as soon as possible",
+  ]) {
+    assert.ok(geminiSystemInstruction.includes(`"${phrase}"`));
+  }
+  assert.match(
+    geminiSystemInstruction,
+    /These are examples to consider, not a word list to match/,
+  );
+  assert.match(
+    geminiSystemInstruction,
+    /Do not flag a phrase merely because it appears in this list/,
+  );
+  assert.match(
+    geminiSystemInstruction,
+    /same requirement already gives a sufficiently specific measure or outcome/,
+  );
+  assert.match(
+    geminiSystemInstruction,
+    /do not suggest an answer, value, deadline, or acceptance criterion/,
+  );
 });
 
 test("invalid Gemini JSON gets one bounded retry", async () => {
@@ -969,6 +1069,91 @@ test("analysis service derives evidence positions for AI risk findings", async (
     quotation,
   );
   assert.equal(result.qualityReview.risks[0].requiresHumanReview, true);
+});
+
+test("accepts a contextually vague requirement with exact evidence and a neutral clarification", async () => {
+  const requirementText = "Search results should load fast.";
+  const analysisInput = `${inputText} ${requirementText}`;
+  const response = createVagueLanguageResponse(
+    analysisInput,
+    requirementText,
+    "What response-time limit should search results meet?",
+  );
+  const analyze = createAnalysisService({
+    apiKey: "test-key",
+    model: "test-model",
+    generateText: async () => JSON.stringify(response),
+  });
+
+  const result = await analyze(analysisInput);
+  const finding = result.qualityReview.findings[0];
+  const clarification = result.analysisOutput.clarifications[0];
+  const reference = finding.sourceReferences[0];
+
+  assert.equal(finding.kind, "vague_language");
+  assert.equal(
+    analysisInput.slice(reference.startPosition, reference.endPosition),
+    requirementText,
+  );
+  assert.deepEqual(finding.relatedClarificationIds, [clarification.id]);
+  assert.deepEqual(clarification.relatedRequirementIds, [
+    finding.relatedRequirementIds[0],
+  ]);
+  assert.doesNotMatch(clarification.question, /\d|seconds|milliseconds/);
+});
+
+test("does not require a vague-language finding when context specifies the term", async () => {
+  const requirementText =
+    "Search results should load fast, within 2 seconds.";
+  const analysisInput = `${inputText} ${requirementText}`;
+  const response = createVagueLanguageResponse(analysisInput, requirementText);
+  const analyze = createAnalysisService({
+    apiKey: "test-key",
+    model: "test-model",
+    generateText: async () => JSON.stringify(response),
+  });
+
+  const result = await analyze(analysisInput);
+
+  assert.deepEqual(result.qualityReview.findings, []);
+});
+
+test("retries vague-language output with unsupported evidence and accepts a corrected response", async () => {
+  const requirementText = "Search results should load fast.";
+  const analysisInput = `${inputText} ${requirementText}`;
+  const invalidResponse = createVagueLanguageResponse(
+    analysisInput,
+    requirementText,
+    "What response-time limit should search results meet?",
+  );
+  invalidResponse.qualityReview.findings[0].sourceReferences[0].quotation =
+    "within one second";
+  const validResponse = createVagueLanguageResponse(
+    analysisInput,
+    requirementText,
+    "What response-time limit should search results meet?",
+  );
+  const attempts = [];
+  const analyze = createAnalysisService({
+    apiKey: "test-key",
+    model: "test-model",
+    generateText: async (request) => {
+      attempts.push(request.attempt);
+      return JSON.stringify(attempts.length === 1 ? invalidResponse : validResponse);
+    },
+  });
+
+  const result = await analyze(analysisInput);
+
+  assert.deepEqual(attempts, [1, 2]);
+  assert.equal(result.qualityReview.findings[0].kind, "vague_language");
+  assert.equal(
+    analysisInput.slice(
+      result.qualityReview.findings[0].sourceReferences[0].startPosition,
+      result.qualityReview.findings[0].sourceReferences[0].endPosition,
+    ),
+    requirementText,
+  );
 });
 
 test("accepts a false-positive suggestion only as a human-review item and preserves an empty report", async () => {

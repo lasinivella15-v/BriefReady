@@ -368,6 +368,7 @@ export function createValidatedGeminiAnalysisSchema(
       originalInputText,
       response.candidates,
       response.analysisOutput,
+      "generated",
     ).safeParse(response.qualityReview);
     if (!qualityResult.success) {
       qualityResult.error.issues.forEach((issue) => {
