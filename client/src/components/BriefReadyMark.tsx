@@ -22,7 +22,7 @@ export default function BriefReadyMark() {
         <circle cx="17.5" cy="17.25" r="3" fill="var(--br-color-cyan)" />
         <path
           d="m16.25 17.25.85.85 1.65-1.8"
-          stroke="#080b18"
+          stroke="var(--br-color-page)"
           strokeWidth="1.2"
           strokeLinecap="round"
           strokeLinejoin="round"
