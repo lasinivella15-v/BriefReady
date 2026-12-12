@@ -90,6 +90,10 @@ const apiErrorMessages = new Map<string, string>([
     "You have reached the analysis limit. Please wait before trying again.",
   ],
   [
+    "AI_PROVIDER_RATE_LIMITED",
+    "The analysis service is temporarily rate-limited. Please try again later.",
+  ],
+  [
     "ANALYSIS_ATTEMPT_FAILED",
     "The concurrent analysis attempt did not complete. Retry with the same request.",
   ],

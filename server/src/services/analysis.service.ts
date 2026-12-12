@@ -140,24 +140,26 @@ function getSafeProviderCode(
   }
 }
 
-function getRetryAfterMs(error: unknown): number | null {
+function getProviderRetryAfterHeader(error: unknown): string | null {
   if (!isRecord(error) || !isRecord(error.headers)) {
     return null;
   }
 
   const headers = error.headers;
-  let value: unknown;
-
   if (headers instanceof Headers) {
-    value = headers.get("retry-after");
-  } else {
-    const header = Object.entries(headers).find(
-      ([name]) => name.toLowerCase() === "retry-after",
-    );
-    value = header?.[1];
+    return headers.get("retry-after");
   }
 
-  if (typeof value !== "string" || value.trim() === "") {
+  const header = Object.entries(headers).find(
+    ([name]) => name.toLowerCase() === "retry-after",
+  );
+  return typeof header?.[1] === "string" ? header[1] : null;
+}
+
+function getRetryAfterMs(error: unknown): number | null {
+  const value = getProviderRetryAfterHeader(error);
+
+  if (value === null || value.trim() === "") {
     return null;
   }
 
@@ -168,6 +170,43 @@ function getRetryAfterMs(error: unknown): number | null {
 
   const retryAt = Date.parse(value);
   return Number.isNaN(retryAt) ? null : Math.max(0, retryAt - Date.now());
+}
+
+function getRetryAfterSeconds(error: unknown): number | undefined {
+  const value = getProviderRetryAfterHeader(error)?.trim();
+  if (!value) {
+    return undefined;
+  }
+
+  if (/^\d+$/.test(value)) {
+    const retryAfterSeconds = Number(value);
+    return Number.isSafeInteger(retryAfterSeconds)
+      ? retryAfterSeconds
+      : undefined;
+  }
+
+  if (
+    !/^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(
+      value,
+    )
+  ) {
+    return undefined;
+  }
+
+  const retryAt = Date.parse(value);
+  if (
+    Number.isNaN(retryAt) ||
+    new Date(retryAt).toUTCString() !== value
+  ) {
+    return undefined;
+  }
+
+  const retryAfterSeconds = Math.ceil(
+    Math.max(0, retryAt - Date.now()) / 1_000,
+  );
+  return Number.isSafeInteger(retryAfterSeconds)
+    ? retryAfterSeconds
+    : undefined;
 }
 
 function isRetryableProviderError(error: unknown): boolean {
@@ -496,6 +535,17 @@ export function createAnalysisService(
             504,
             "GEMINI_TIMEOUT",
             "Gemini did not respond before the request timed out.",
+          );
+        }
+
+        if (getProviderStatus(error) === 429) {
+          throw new ApiError(
+            503,
+            "AI_PROVIDER_RATE_LIMITED",
+            "The analysis service is temporarily rate-limited. Please try again later.",
+            undefined,
+            undefined,
+            getRetryAfterSeconds(error),
           );
         }
 

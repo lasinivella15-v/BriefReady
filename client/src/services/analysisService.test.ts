@@ -641,6 +641,36 @@ describe("analyzeRequest", () => {
     });
   });
 
+  it("maps upstream Gemini rate limits to a friendly message", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "AI_PROVIDER_RATE_LIMITED",
+            message: "Internal provider quota details must not be shown.",
+          },
+        }),
+        {
+          status: 503,
+          headers: {
+            "content-type": "application/json",
+            "Retry-After": "12",
+          },
+        },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(analyzeRequest(inputText, "submission-key")).rejects.toMatchObject({
+      name: "AnalysisRequestError",
+      code: "AI_PROVIDER_RATE_LIMITED",
+      status: 503,
+      retryAfterSeconds: 12,
+      message:
+        "The analysis service is temporarily rate-limited. Please try again later.",
+    });
+  });
+
   it("maps oversized request responses to a clear message", async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse(

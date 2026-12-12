@@ -2122,11 +2122,80 @@ function createProviderFailure(status, providerStatus, providerMessage) {
   });
 }
 
+function createGeminiRateLimitFailure(retryAfter) {
+  let callCount = 0;
+  const headers = new Headers();
+  if (retryAfter !== undefined) {
+    headers.set("retry-after", retryAfter);
+  }
+  const providerError = Object.assign(
+    new Error("Sensitive Gemini quota response details"),
+    { status: 429, headers },
+  );
+  const analysisService = createAnalysisService({
+    apiKey: "test-key",
+    model: "test-model",
+    generateText: async () => {
+      callCount += 1;
+      throw providerError;
+    },
+    wait: async () => {},
+    random: () => 0,
+  });
+
+  return {
+    analysisService,
+    getCallCount: () => callCount,
+  };
+}
+
 async function postAnalysis(server, cookie) {
   return fetch(`${server.baseUrl}/api/v1/analyses`, {
     method: "POST",
     headers: { "content-type": "application/json", cookie },
     body: JSON.stringify({ inputText: "Allow users to reset passwords." }),
+  });
+}
+
+test("exhausted Gemini 429 returns a sanitized 503 with a validated Retry-After", async (context) => {
+  const provider = createGeminiRateLimitFailure("12");
+  const server = await startTestServer(provider.analysisService);
+  context.after(() => server.close());
+  const { cookie } = await createUserSession(server);
+
+  const response = await postAnalysis(server, cookie);
+  const body = await response.json();
+
+  assert.equal(response.status, 503);
+  assert.deepEqual(body, {
+    error: {
+      code: "AI_PROVIDER_RATE_LIMITED",
+      message:
+        "The analysis service is temporarily rate-limited. Please try again later.",
+    },
+  });
+  assert.equal(response.headers.get("retry-after"), "12");
+  assert.equal(provider.getCallCount(), 3);
+  assert.equal(
+    JSON.stringify(body).includes("Sensitive Gemini quota response details"),
+    false,
+  );
+});
+
+for (const retryAfter of [undefined, "not-a-delay", "1.5"]) {
+  test(`exhausted Gemini 429 omits Retry-After when ${retryAfter === undefined ? "missing" : `invalid (${retryAfter})`}`, async (context) => {
+    const provider = createGeminiRateLimitFailure(retryAfter);
+    const server = await startTestServer(provider.analysisService);
+    context.after(() => server.close());
+    const { cookie } = await createUserSession(server);
+
+    const response = await postAnalysis(server, cookie);
+    const body = await response.json();
+
+    assert.equal(response.status, 503);
+    assert.equal(body.error.code, "AI_PROVIDER_RATE_LIMITED");
+    assert.equal(response.headers.get("retry-after"), null);
+    assert.equal(provider.getCallCount(), 3);
   });
 }
 

@@ -522,6 +522,56 @@ describe("RequestInputCard analysis submission", () => {
     );
   });
 
+  it("shows the upstream rate-limit message and reuses the same key on retry", async () => {
+    const randomUUID = vi
+      .fn()
+      .mockReturnValue("00000000-0000-4000-8000-000000000132");
+    vi.stubGlobal("crypto", { randomUUID });
+    mockedAnalyzeRequest
+      .mockRejectedValueOnce(
+        new AnalysisRequestError(
+          "The analysis service is temporarily rate-limited. Please try again later.",
+          "AI_PROVIDER_RATE_LIMITED",
+          503,
+          12,
+        ),
+      )
+      .mockResolvedValue(analysisResponse);
+
+    render(<RequestInputCard />);
+    await waitFor(() => {
+      expect(
+        (screen.getByRole("button", {
+          name: /analyse request/i,
+        }) as HTMLButtonElement).disabled,
+      ).toBe(false);
+    });
+    const textarea = screen.getByLabelText("Client request") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: inputText } });
+    fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe(
+      "The analysis service is temporarily rate-limited. Please try again later.",
+    );
+    expect(textarea.value).toBe(inputText);
+
+    fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
+    await waitFor(() => {
+      expect(mockedAnalyzeRequest).toHaveBeenCalledTimes(2);
+    });
+    expect(mockedAnalyzeRequest).toHaveBeenNthCalledWith(
+      1,
+      inputText,
+      "00000000-0000-4000-8000-000000000132",
+    );
+    expect(mockedAnalyzeRequest).toHaveBeenNthCalledWith(
+      2,
+      inputText,
+      "00000000-0000-4000-8000-000000000132",
+    );
+  });
+
   it("reuses the submission key after failure and rotates it on edits and success", async () => {
     const randomUUID = vi
       .fn()

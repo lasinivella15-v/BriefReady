@@ -1780,8 +1780,8 @@ test("transient provider retries stop after the bounded attempt count", async ()
   });
 
   await assert.rejects(analyze(inputText), {
-    code: "GEMINI_REQUEST_FAILED",
-    statusCode: 502,
+    code: "AI_PROVIDER_RATE_LIMITED",
+    statusCode: 503,
   });
   assert.equal(callCount, 3);
   assert.deepEqual(delays, [250, 500]);
