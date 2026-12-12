@@ -207,77 +207,133 @@ export default function Navbar({
         aria-label="Main navigation"
         className={`br-auth-nav-links ${isMenuOpen ? "is-open" : ""}`}
       >
-        <a
-          href="/"
-          aria-current={isDashboard ? "page" : undefined}
-          onClick={(event) => {
-            if (!shouldHandleClientNavigation(event)) {
-              return;
-            }
-            event.preventDefault();
-            navigate("/");
-          }}
-          className="br-nav-link"
-        >
-          <Home size={17} aria-hidden="true" />
-          <span className="br-nav-link-label br-sidebar-collapsible-text">
-            Dashboard
-          </span>
-        </a>
-        <a
-          href="/history"
-          aria-current={isHistory ? "page" : undefined}
-          onClick={(event) => {
-            if (!shouldHandleClientNavigation(event)) {
-              return;
-            }
-            event.preventDefault();
-            navigate("/history");
-          }}
-          className="br-nav-link"
-        >
-          <History size={17} aria-hidden="true" />
-          <span className="br-nav-link-label br-sidebar-collapsible-text">
-            Analysis history
-          </span>
-        </a>
-        <a
-          href="/#request-input"
-          onClick={(event) => {
-            if (!shouldHandleClientNavigation(event)) {
-              return;
-            }
-            event.preventDefault();
-            startAnalysis();
-          }}
-          className="br-nav-link br-nav-link-cta"
-        >
-          <FilePlus2 size={17} aria-hidden="true" />
-          <span className="br-nav-link-label br-sidebar-collapsible-text">
-            New analysis
-          </span>
-          <ArrowUpRight className="br-nav-link-arrow" size={15} aria-hidden="true" />
-        </a>
-        {import.meta.env.DEV && (
+        <div className="br-nav-item">
           <a
-            href="/dev/latest-analysis-json"
-            aria-current={
-              pathname === "/dev/latest-analysis-json" ? "page" : undefined
+            href="/"
+            aria-current={isDashboard ? "page" : undefined}
+            aria-describedby={
+              isSidebarCollapsed ? "nav-tooltip-dashboard" : undefined
             }
             onClick={(event) => {
               if (!shouldHandleClientNavigation(event)) {
                 return;
               }
               event.preventDefault();
-              navigate("/dev/latest-analysis-json");
+              navigate("/");
             }}
             className="br-nav-link"
           >
-            <Braces size={17} aria-hidden="true" />
+            <Home size={17} aria-hidden="true" />
             <span className="br-nav-link-label br-sidebar-collapsible-text">
-              Latest analysis JSON
+              Dashboard
             </span>
           </a>
+          {isSidebarCollapsed && (
+            <span
+              id="nav-tooltip-dashboard"
+              className="br-nav-tooltip"
+              role="tooltip"
+            >
+              Dashboard
+            </span>
+          )}
+        </div>
+        <div className="br-nav-item">
+          <a
+            href="/history"
+            aria-current={isHistory ? "page" : undefined}
+            aria-describedby={
+              isSidebarCollapsed ? "nav-tooltip-history" : undefined
+            }
+            onClick={(event) => {
+              if (!shouldHandleClientNavigation(event)) {
+                return;
+              }
+              event.preventDefault();
+              navigate("/history");
+            }}
+            className="br-nav-link"
+          >
+            <History size={17} aria-hidden="true" />
+            <span className="br-nav-link-label br-sidebar-collapsible-text">
+              Analysis history
+            </span>
+          </a>
+          {isSidebarCollapsed && (
+            <span
+              id="nav-tooltip-history"
+              className="br-nav-tooltip"
+              role="tooltip"
+            >
+              Analysis history
+            </span>
+          )}
+        </div>
+        <div className="br-nav-item">
+          <a
+            href="/#request-input"
+            aria-describedby={
+              isSidebarCollapsed ? "nav-tooltip-new-analysis" : undefined
+            }
+            onClick={(event) => {
+              if (!shouldHandleClientNavigation(event)) {
+                return;
+              }
+              event.preventDefault();
+              startAnalysis();
+            }}
+            className="br-nav-link br-nav-link-cta"
+          >
+            <FilePlus2 size={17} aria-hidden="true" />
+            <span className="br-nav-link-label br-sidebar-collapsible-text">
+              New analysis
+            </span>
+            <ArrowUpRight className="br-nav-link-arrow" size={15} aria-hidden="true" />
+          </a>
+          {isSidebarCollapsed && (
+            <span
+              id="nav-tooltip-new-analysis"
+              className="br-nav-tooltip"
+              role="tooltip"
+            >
+              New analysis
+            </span>
+          )}
+        </div>
+        {import.meta.env.DEV && (
+          <div className="br-nav-item">
+            <a
+              href="/dev/latest-analysis-json"
+              aria-current={
+                pathname === "/dev/latest-analysis-json" ? "page" : undefined
+              }
+              aria-describedby={
+                isSidebarCollapsed ? "nav-tooltip-latest-analysis-json" : undefined
+              }
+              onClick={(event) => {
+                if (!shouldHandleClientNavigation(event)) {
+                  return;
+                }
+                event.preventDefault();
+                navigate("/dev/latest-analysis-json");
+              }}
+              className="br-nav-link"
+            >
+              <Braces size={17} aria-hidden="true" />
+              <span className="br-nav-link-label br-sidebar-collapsible-text">
+                Latest analysis JSON
+              </span>
+            </a>
+            {isSidebarCollapsed && (
+              <span
+                id="nav-tooltip-latest-analysis-json"
+                className="br-nav-tooltip"
+                role="tooltip"
+              >
+                Latest analysis JSON
+              </span>
+            )}
+          </div>
         )}
       </nav>
 

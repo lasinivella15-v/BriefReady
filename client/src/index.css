@@ -315,6 +315,19 @@ textarea {
       box-shadow 140ms ease;
   }
 
+  .br-nav-item {
+    position: relative;
+    width: 100%;
+  }
+
+  .br-nav-item .br-nav-link {
+    width: 100%;
+  }
+
+  .br-nav-tooltip {
+    display: none;
+  }
+
   .br-nav-link:hover:not([aria-current="page"]) {
     background: var(--br-color-surface-muted);
     color: var(--br-color-text);
@@ -2323,6 +2336,7 @@ textarea {
     }
 
     .br-app-shell-authenticated.br-app-shell-sidebar-collapsed .br-auth-nav {
+      overflow: visible;
       width: 5rem;
       padding-inline: 0.55rem;
     }
@@ -2367,6 +2381,45 @@ textarea {
       justify-content: center;
       gap: 0;
       padding-inline: 0.5rem;
+    }
+
+    .br-app-shell-authenticated.br-app-shell-sidebar-collapsed
+      .br-nav-item {
+      overflow: visible;
+    }
+
+    .br-app-shell-authenticated.br-app-shell-sidebar-collapsed
+      .br-nav-tooltip {
+      display: block;
+      position: absolute;
+      z-index: 50;
+      top: 50%;
+      left: calc(100% + 0.6rem);
+      transform: translateY(-50%);
+      border: 1px solid var(--br-color-border-strong);
+      border-radius: 0.5rem;
+      background: var(--br-color-surface);
+      box-shadow: var(--br-shadow-card);
+      color: var(--br-color-text);
+      font-size: var(--br-font-size-sm);
+      font-weight: 600;
+      line-height: 1.25rem;
+      padding: 0.4rem 0.65rem;
+      white-space: nowrap;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition:
+        opacity 120ms ease,
+        visibility 120ms ease;
+    }
+
+    .br-app-shell-authenticated.br-app-shell-sidebar-collapsed
+      .br-nav-link:hover + .br-nav-tooltip,
+    .br-app-shell-authenticated.br-app-shell-sidebar-collapsed
+      .br-nav-link:focus-visible + .br-nav-tooltip {
+      opacity: 1;
+      visibility: visible;
     }
 
     .br-app-shell-authenticated.br-app-shell-sidebar-collapsed

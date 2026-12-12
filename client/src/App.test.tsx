@@ -582,6 +582,48 @@ describe("frontend authentication flow", () => {
     ).toBe(false);
   });
 
+  it("associates collapsed navigation tooltips with their links", async () => {
+    vi.stubGlobal("fetch", authenticatedFetch());
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Welcome back" });
+    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+
+    const expectedTooltips = [
+      { label: "Dashboard", id: "nav-tooltip-dashboard" },
+      { label: "Analysis history", id: "nav-tooltip-history" },
+      { label: "New analysis", id: "nav-tooltip-new-analysis" },
+      {
+        label: "Latest analysis JSON",
+        id: "nav-tooltip-latest-analysis-json",
+      },
+    ];
+
+    for (const { label, id } of expectedTooltips) {
+      const link = screen.getByRole("link", { name: label });
+      const tooltip = document.getElementById(id);
+
+      expect(link.getAttribute("aria-describedby")).toBe(id);
+      expect(tooltip?.getAttribute("role")).toBe("tooltip");
+      expect(tooltip?.textContent?.trim()).toBe(label);
+
+      fireEvent.mouseEnter(link);
+      link.focus();
+      expect(document.activeElement).toBe(link);
+      expect(tooltip?.textContent?.trim()).toBe(label);
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    expect(document.querySelectorAll('[role="tooltip"]')).toHaveLength(0);
+    for (const { label } of expectedTooltips) {
+      expect(
+        screen.getByRole("link", { name: label }).hasAttribute(
+          "aria-describedby",
+        ),
+      ).toBe(false);
+    }
+  });
+
   it("opens a selected history item with the authenticated detail API", async () => {
     setPath("/history");
     const analysisId = "00000000-0000-4000-8000-000000000001";
