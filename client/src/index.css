@@ -1483,6 +1483,38 @@ textarea {
     backdrop-filter: blur(18px);
   }
 
+  .br-app-header {
+    position: relative;
+    z-index: 40;
+    display: flex;
+    min-height: 4.25rem;
+    flex-wrap: wrap;
+    align-items: center;
+    border-bottom: 1px solid var(--br-color-header-border);
+    background: var(--br-color-header-background);
+    padding: 0.75rem 1rem;
+    backdrop-filter: blur(18px);
+  }
+
+  .br-app-header-controls {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+  }
+
+  .br-app-header-profile {
+    max-width: 11rem;
+  }
+
+  .br-app-header-error {
+    flex-basis: 100%;
+    margin-top: 0.75rem;
+    padding: 0.65rem 0.75rem;
+    font-size: 0.75rem;
+  }
+
   .br-auth-nav-top,
   .br-auth-nav-actions {
     display: flex;
@@ -2247,6 +2279,18 @@ textarea {
   }
 
   @media (min-width: 1024px) {
+    .br-app-header {
+      position: sticky;
+      top: 0;
+      min-height: 4.5rem;
+      padding-inline: 1.5rem;
+    }
+
+    .br-app-header .br-notification-panel {
+      right: 0;
+      left: auto;
+    }
+
     .br-app-shell-authenticated .br-app-content {
       min-height: 100vh;
       margin-left: 17rem;
@@ -2284,7 +2328,7 @@ textarea {
 
     .br-auth-nav-actions {
       width: 100%;
-      justify-content: space-between;
+      justify-content: flex-end;
       margin-left: 0;
     }
 

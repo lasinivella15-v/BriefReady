@@ -1,12 +1,10 @@
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import {
   ArrowUpRight,
   Braces,
   FilePlus2,
   History,
   Home,
-  LogOut,
-  LoaderCircle,
   Menu,
   Moon,
   PanelLeftClose,
@@ -15,10 +13,8 @@ import {
   X,
 } from "lucide-react";
 import BriefReadyMark from "./BriefReadyMark";
-import NotificationBell from "./NotificationBell";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
-import { AuthRequestError } from "../services/authService";
 import {
   getPreferredScrollBehavior,
   navigateTo,
@@ -28,19 +24,20 @@ import {
 
 type NavbarProps = {
   isSidebarCollapsed: boolean;
+  isMenuOpen: boolean;
+  onMenuOpenChange: (isOpen: boolean) => void;
   onToggleSidebar: () => void;
 };
 
 export default function Navbar({
   isSidebarCollapsed,
+  isMenuOpen,
+  onMenuOpenChange,
   onToggleSidebar,
 }: NavbarProps) {
-  const { status, user, logout } = useAuth();
+  const { status, user } = useAuth();
   const { theme, setTheme } = useTheme();
   const pathname = usePathname();
-  const [isLoggingOut, setIsLoggingOut] = useState(false);
-  const [logoutError, setLogoutError] = useState("");
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const isDashboard = pathname === "/";
   const isHistory =
@@ -48,29 +45,11 @@ export default function Navbar({
   const isSignup = pathname === "/signup";
   const isAuthenticated = status === "authenticated" && user !== null;
 
-  async function handleLogout() {
-    setLogoutError("");
-    setIsLoggingOut(true);
-    try {
-      await logout();
-      setIsMenuOpen(false);
-      navigateTo("/login", true);
-    } catch (error) {
-      setLogoutError(
-        error instanceof AuthRequestError
-          ? error.message
-          : "Couldn't sign out. Please try again.",
-      );
-    } finally {
-      setIsLoggingOut(false);
-    }
-  }
-
   function navigate(path: string) {
     if (isMenuOpen) {
       menuButtonRef.current?.focus();
     }
-    setIsMenuOpen(false);
+    onMenuOpenChange(false);
     navigateTo(path);
   }
 
@@ -78,7 +57,7 @@ export default function Navbar({
     if (isMenuOpen) {
       menuButtonRef.current?.focus();
     }
-    setIsMenuOpen(false);
+    onMenuOpenChange(false);
     if (isDashboard) {
       window.history.pushState(null, "", "/#request-input");
       document.getElementById("request-input")?.scrollIntoView({
@@ -141,7 +120,7 @@ export default function Navbar({
       className={`br-auth-nav ${isMenuOpen ? "br-auth-nav-open" : ""}`}
       onKeyDown={(event) => {
         if (event.key === "Escape" && isMenuOpen) {
-          setIsMenuOpen(false);
+          onMenuOpenChange(false);
           menuButtonRef.current?.focus();
         }
       }}
@@ -149,23 +128,6 @@ export default function Navbar({
       <div className="br-auth-nav-top">
         {brand}
         <div className="br-auth-nav-actions">
-          <NotificationBell />
-          <button
-            type="button"
-            aria-label="Log out"
-            onClick={() => void handleLogout()}
-            disabled={isLoggingOut}
-            className="br-btn br-btn-secondary br-auth-nav-logout"
-          >
-            {isLoggingOut ? (
-              <LoaderCircle className="animate-spin" size={16} aria-hidden="true" />
-            ) : (
-              <LogOut size={16} aria-hidden="true" />
-            )}
-            <span className="br-sidebar-collapsible-text">
-              Log out
-            </span>
-          </button>
           <button
             type="button"
             aria-label={
@@ -189,7 +151,7 @@ export default function Navbar({
             aria-label={isMenuOpen ? "Close navigation" : "Open navigation"}
             aria-expanded={isMenuOpen}
             aria-controls="primary-navigation"
-            onClick={() => setIsMenuOpen((open) => !open)}
+            onClick={() => onMenuOpenChange(!isMenuOpen)}
             className="br-btn br-btn-secondary br-auth-nav-toggle"
           >
             {isMenuOpen ? (
@@ -361,25 +323,7 @@ export default function Navbar({
           </button>
         </div>
 
-        <div className="br-auth-nav-account">
-          <span className="br-account-avatar" aria-hidden="true">
-            {user?.email.slice(0, 1).toUpperCase()}
-          </span>
-          <span
-            className="br-account-details br-sidebar-collapsible-text"
-            title={user?.email ?? ""}
-          >
-            <span className="br-account-caption">Signed in as</span>
-            <span className="br-account-email">{user?.email}</span>
-          </span>
-        </div>
       </div>
-
-      {logoutError && (
-        <p className="br-alert br-alert-error br-auth-nav-error" role="alert">
-          {logoutError}
-        </p>
-      )}
     </header>
   );
 }

@@ -407,6 +407,28 @@ describe("frontend authentication flow", () => {
     });
   });
 
+  it("places account controls together in the top application header", async () => {
+    vi.stubGlobal("fetch", authenticatedFetch());
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Welcome back" });
+    const appHeader = document.querySelector(".br-app-header");
+
+    expect(appHeader).toBeTruthy();
+    expect(appHeader?.querySelector('[aria-label="Profile"]')).toBeTruthy();
+    expect(appHeader?.textContent).toContain(user.email);
+    expect(
+      appHeader?.querySelector('[aria-label="Log out"]'),
+    ).toBeTruthy();
+    expect(
+      appHeader?.querySelector('[aria-label="Notifications"]'),
+    ).toBeTruthy();
+    expect(document.querySelectorAll('[aria-label="Log out"]')).toHaveLength(1);
+    expect(
+      document.querySelectorAll('[aria-label="Notifications"]'),
+    ).toHaveLength(1);
+  });
+
   it("supports responsive navigation between dashboard, history, and new analysis", async () => {
     const fetchMock = authenticatedFetch();
     vi.stubGlobal("fetch", fetchMock);
