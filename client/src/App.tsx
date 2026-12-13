@@ -8,6 +8,7 @@ import AnalysisHistoryPage, {
 } from "./pages/AnalysisHistoryPage";
 import RecentRequirementsPage from "./pages/RecentRequirementsPage";
 import HomePage from "./pages/HomePage";
+import WelcomePage from "./pages/WelcomePage";
 import SavedAnalysisPage from "./pages/SavedAnalysisPage";
 import { authenticationExpiredEvent } from "./services/authEvents";
 import { navigateTo, usePathname } from "./services/navigation";
@@ -48,6 +49,7 @@ function AppRoutes() {
   const isAnalysisHistoryPath =
     pathname === "/history" || analysisHistoryScope !== undefined;
   const isPrivacyPath = pathname === "/privacy";
+  const isWelcomePath = pathname === "/welcome";
   const isAuthPath = pathname === "/login" || pathname === "/signup";
   const isPortalPath = /^\/portal\/[^/]+$/.test(pathname);
   const savedAnalysisMatch = pathname.match(/^\/analyses\/([^/]+)$/);
@@ -74,6 +76,8 @@ function AppRoutes() {
   useEffect(() => {
     if (
       status === "unauthenticated" &&
+      pathname !== "/" &&
+      !isWelcomePath &&
       !isAuthPath &&
       !isPortalPath &&
       !isPrivacyPath
@@ -85,7 +89,7 @@ function AppRoutes() {
     ) {
       navigateTo("/", true);
     }
-  }, [status, isAuthPath, isPortalPath, isPrivacyPath, pathname]);
+  }, [status, isAuthPath, isPortalPath, isPrivacyPath, isWelcomePath, pathname]);
 
   if (isPrivacyPath) {
     return (
@@ -137,6 +141,14 @@ function AppRoutes() {
   }
 
   if (status === "unauthenticated" || !user) {
+    if (pathname === "/" || isWelcomePath) {
+      return (
+        <AppLayout>
+          <WelcomePage />
+        </AppLayout>
+      );
+    }
+
     const mode: AuthMode = pathname === "/signup" ? "signup" : "login";
     const onSubmit = mode === "signup" ? signup : login;
     return (
@@ -160,7 +172,9 @@ function AppRoutes() {
 
   return (
     <AppLayout>
-      {isLatestAnalysisJsonPath && LatestAnalysisJsonPage ? (
+      {isWelcomePath ? (
+        <WelcomePage isAuthenticated />
+      ) : isLatestAnalysisJsonPath && LatestAnalysisJsonPage ? (
         <Suspense
           fallback={
             <p className="px-5 py-12 text-center text-sm text-[var(--br-color-text-muted)]" role="status">

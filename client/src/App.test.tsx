@@ -79,6 +79,66 @@ afterEach(() => {
 });
 
 describe("frontend authentication flow", () => {
+  it("shows a public welcome page at the root and routes its CTA to sign in", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/v1/auth/me") {
+        return jsonResponse({ error: { code: "UNAUTHENTICATED" } }, 401);
+      }
+      throw new Error(`Unexpected request: ${String(input)}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Hey, Welcome to BriefReady!",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Turn your ideas into clear requirements. Transform your project ideas into structured briefs, actionable requirements, and clear deliverables — all in one place.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("heading", { name: "Sign in to BriefReady" }),
+    ).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("link", {
+        name: "Click Here to Enter BriefReady",
+      }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to BriefReady" }),
+    ).toBeTruthy();
+    expect(window.location.pathname).toBe("/login");
+  });
+
+  it("lets an authenticated visitor on the welcome page continue to the dashboard", async () => {
+    setPath("/welcome");
+    const fetchMock = authenticatedFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Hey, Welcome to BriefReady!",
+      }),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("link", { name: "Continue to Dashboard" }),
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Welcome back" }),
+    ).toBeTruthy();
+    expect(window.location.pathname).toBe("/");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/analyses?limit=5&offset=0",
+      { credentials: "include" },
+    );
+  });
+
   it("shows a development-only latest-analysis inspector link and loads through the authenticated endpoint", async () => {
     const fetchMock = authenticatedFetch();
     vi.stubGlobal("fetch", fetchMock);
@@ -995,7 +1055,7 @@ describe("frontend authentication flow", () => {
     expect(screen.getByText(user.email)).toBeTruthy();
   });
 
-  it("redirects unauthenticated visitors away from the analysis dashboard", async () => {
+  it("shows the public welcome page instead of dashboard data to unauthenticated visitors", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input) === "/api/v1/auth/me") {
         return jsonResponse({ error: { code: "UNAUTHENTICATED" } }, 401);
@@ -1005,7 +1065,11 @@ describe("frontend authentication flow", () => {
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
-    expect(await screen.findByRole("heading", { name: "Sign in to BriefReady" }))
+    expect(
+      await screen.findByRole("heading", {
+        name: "Hey, Welcome to BriefReady!",
+      }),
+    )
       .toBeTruthy();
     expect(
       screen.queryByRole("heading", { name: "Start with your client's request" }),
