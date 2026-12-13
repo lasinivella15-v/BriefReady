@@ -1,6 +1,6 @@
 [build]
-builder = "NIXPACKS"
-buildCommand = "npm ci --include=dev && npm run build"
+builder = "RAILPACK"
+buildCommand = "npm run build"
 
 [deploy]
 numReplicas = 1
