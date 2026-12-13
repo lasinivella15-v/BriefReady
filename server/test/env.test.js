@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { envSchema } from "../dist/config/env.js";
 
 test("Gemini model defaults to Flash-Lite and accepts an explicit override", () => {
+  assert.equal(envSchema.parse({}).NODE_ENV, "development");
+  assert.equal(envSchema.parse({ NODE_ENV: "test" }).NODE_ENV, "test");
   assert.equal(
     envSchema.parse({}).GEMINI_MODEL,
     "gemini-3.5-flash-lite",
@@ -13,6 +15,26 @@ test("Gemini model defaults to Flash-Lite and accepts an explicit override", () 
   );
   assert.equal(envSchema.parse({}).ANALYSIS_RATE_LIMIT_MAX_REQUESTS, 5);
   assert.equal(envSchema.parse({}).ANALYSIS_RATE_LIMIT_WINDOW_SECONDS, 900);
+});
+
+test("Railway deployments cannot silently fall back to development mode", () => {
+  assert.throws(
+    () =>
+      envSchema.parse({
+        RAILWAY_ENVIRONMENT_NAME: "production",
+      }),
+    (error) =>
+      error.issues.some(
+        (issue) =>
+          issue.path[0] === "NODE_ENV" &&
+          issue.message ===
+            "Railway deployments must set NODE_ENV to production.",
+      ),
+  );
+
+  assert.throws(
+    () => envSchema.parse({ NODE_ENV: "staging" }),
+  );
 });
 
 test("analysis rate-limit settings must be positive bounded integers", () => {
@@ -74,5 +96,16 @@ test("production environment requires a Gemini key, HTTPS origin, and absolute d
       ANALYSIS_RATE_LIMIT_WINDOW_SECONDS: 900,
       DATABASE_PATH: "/var/lib/briefready/briefready.sqlite",
     },
+  );
+
+  assert.equal(
+    envSchema.parse({
+      NODE_ENV: "production",
+      RAILWAY_ENVIRONMENT_NAME: "production",
+      GEMINI_API_KEY: "test-key-not-used",
+      CLIENT_ORIGIN: "https://briefready.example",
+      DATABASE_PATH: "/var/data/briefready.sqlite",
+    }).DATABASE_PATH,
+    "/var/data/briefready.sqlite",
   );
 });

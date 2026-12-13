@@ -4,7 +4,10 @@ import { z } from "zod";
 
 export const envSchema = z
   .object({
-    NODE_ENV: z.enum(["development", "test", "production"]).optional(),
+    NODE_ENV: z
+      .enum(["development", "test", "production"])
+      .default("development"),
+    RAILWAY_ENVIRONMENT_NAME: z.string().trim().min(1).optional(),
     PORT: z.coerce.number().int().positive().default(3000),
     CLIENT_ORIGIN: z.string().url().default("http://localhost:5173"),
     GEMINI_API_KEY: z.string().min(1).optional(),
@@ -28,6 +31,18 @@ export const envSchema = z
       .default("./data/briefready.sqlite"),
   })
   .superRefine((settings, context) => {
+    if (
+      settings.RAILWAY_ENVIRONMENT_NAME &&
+      settings.NODE_ENV !== "production"
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["NODE_ENV"],
+        message:
+          "Railway deployments must set NODE_ENV to production.",
+      });
+    }
+
     if (settings.NODE_ENV !== "production") {
       return;
     }
