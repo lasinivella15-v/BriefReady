@@ -33,6 +33,7 @@ const orderEvidence = {
 const analysis: PersistedAnalysisResponse = {
   id: "analysis-1",
   createdAt: "2026-12-11T00:00:00.000Z",
+  reviewRevision: "a".repeat(64),
   inputText,
   extraction: {
     candidates: [

@@ -61,13 +61,22 @@ export default function HomePage() {
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const [historyError, setHistoryError] = useState("");
   const [historyRetry, setHistoryRetry] = useState(0);
-  const needsReviewCount = analyses.filter(
+  const latestThreeAnalyses = analyses.slice(0, 3);
+  const needsReviewCount = latestThreeAnalyses.filter(
     (analysis) => analysis.status === "needs_review",
   ).length;
-  const recentRequirementCount = analyses.reduce(
+  const recentRequirementCount = latestThreeAnalyses.reduce(
     (count, analysis) => count + analysis.requirementCount,
     0,
   );
+  const requirementsQuery = new URLSearchParams();
+  latestThreeAnalyses.forEach((analysis) => {
+    requirementsQuery.append("analysisId", analysis.id);
+  });
+  const recentRequirementsHref =
+    latestThreeAnalyses.length > 0
+      ? `/history/recent/requirements?${requirementsQuery}`
+      : "/history/recent/requirements";
   const metricsUnavailable = isLoadingHistory || Boolean(historyError);
   const metrics = [
     {
@@ -76,20 +85,23 @@ export default function HomePage() {
       detail: "Across your account",
       icon: History,
       className: "br-metric-violet",
+      href: "/history",
     },
     {
       label: "Needs review",
       value: metricsUnavailable ? "—" : needsReviewCount.toLocaleString(),
-      detail: `Among the latest ${analyses.length}`,
+      detail: `Among the latest ${latestThreeAnalyses.length}`,
       icon: Clock3,
       className: "br-metric-cyan",
+      href: "/history/recent/needs-review",
     },
     {
       label: "Requirements",
       value: metricsUnavailable ? "—" : recentRequirementCount.toLocaleString(),
-      detail: `In the latest ${analyses.length} analyses`,
+      detail: `In the latest ${latestThreeAnalyses.length} analyses`,
       icon: Layers3,
       className: "br-metric-indigo",
+      href: recentRequirementsHref,
     },
   ];
 
@@ -212,7 +224,19 @@ export default function HomePage() {
             {metrics.map((metric) => {
               const Icon = metric.icon;
               return (
-                <article className="br-metric-card" key={metric.label}>
+                <a
+                  key={metric.label}
+                  href={metric.href}
+                  aria-label={`${metric.label}: ${metric.value}. ${metric.detail}`}
+                  onClick={(event) => {
+                    if (!shouldHandleClientNavigation(event)) {
+                      return;
+                    }
+                    event.preventDefault();
+                    navigateTo(metric.href);
+                  }}
+                  className="br-metric-card br-metric-card-link"
+                >
                   <span className={`br-metric-icon ${metric.className}`}>
                     <Icon size={17} aria-hidden="true" />
                   </span>
@@ -221,7 +245,7 @@ export default function HomePage() {
                     <p className="br-metric-value">{metric.value}</p>
                     <p className="br-metric-detail">{metric.detail}</p>
                   </div>
-                </article>
+                </a>
               );
             })}
           </section>

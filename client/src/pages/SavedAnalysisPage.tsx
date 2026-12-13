@@ -71,6 +71,7 @@ export default function SavedAnalysisPage({
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [isReviewConflict, setIsReviewConflict] = useState(false);
   const [isNotFound, setIsNotFound] = useState(false);
   const [saveMessage, setSaveMessage] = useState("");
   const [pdfFeedback, setPdfFeedback] = useState<
@@ -168,11 +169,13 @@ export default function SavedAnalysisPage({
     setIsSaving(true);
     setSaveMessage("");
     setErrorMessage("");
+    setIsReviewConflict(false);
 
     try {
       const savedAnalysis = await saveReviewItems(
         analysis.id,
         toPersistedReviewItems(nextItems, analysis.extraction.candidates),
+        analysis.reviewRevision,
       );
       setAnalysis(savedAnalysis);
       setReviewItems(restoreReviewItems(savedAnalysis));
@@ -187,6 +190,10 @@ export default function SavedAnalysisPage({
       setSaveMessage("Review changes saved.");
     } catch (error) {
       setReviewItems(previousItems);
+      setIsReviewConflict(
+        error instanceof AnalysisRequestError &&
+          error.code === "REVIEW_CONFLICT",
+      );
       setErrorMessage(
         error instanceof AnalysisRequestError
           ? error.message
@@ -235,6 +242,7 @@ export default function SavedAnalysisPage({
       new Set(current).add(deliverableId),
     );
     setErrorMessage("");
+    setIsReviewConflict(false);
 
     try {
       const savedAnalysis = await updateDeliverableChecklist(
@@ -679,9 +687,18 @@ export default function SavedAnalysisPage({
               </p>
             )}
             {errorMessage && (
-              <p className="br-alert br-alert-error mt-3" role="alert">
-                {errorMessage}
-              </p>
+              <div className="br-alert br-alert-error mt-3">
+                <p role="alert">{errorMessage}</p>
+                {isReviewConflict && (
+                  <button
+                    type="button"
+                    className="br-btn br-btn-secondary br-btn-sm mt-3"
+                    onClick={() => setRetryCount((count) => count + 1)}
+                  >
+                    Refresh latest review state
+                  </button>
+                )}
+              </div>
             )}
           </article>
         )}

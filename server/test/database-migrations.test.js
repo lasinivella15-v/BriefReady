@@ -1028,7 +1028,7 @@ test("owner-scoped analysis queries do not return legacy or another user's recor
           status: "accepted",
           editedDescription: null,
         },
-      ]),
+      ], owned.reviewRevision),
       null,
     );
   } finally {

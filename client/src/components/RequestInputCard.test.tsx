@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AnalysisRequestError,
   analyzeRequest,
+  getAnalysisById,
   getLatestAnalysis,
   saveReviewItems,
   getReviewHistory,
@@ -26,6 +27,7 @@ vi.mock("../services/analysisService", async (importOriginal) => {
   return {
     ...actual,
     analyzeRequest: vi.fn(),
+    getAnalysisById: vi.fn(),
     getLatestAnalysis: vi.fn(),
     saveReviewItems: vi.fn(),
     getReviewHistory: vi.fn(),
@@ -33,6 +35,7 @@ vi.mock("../services/analysisService", async (importOriginal) => {
 });
 
 const mockedAnalyzeRequest = vi.mocked(analyzeRequest);
+const mockedGetAnalysisById = vi.mocked(getAnalysisById);
 const mockedGetLatestAnalysis = vi.mocked(getLatestAnalysis);
 const mockedSaveReviewItems = vi.mocked(saveReviewItems);
 const mockedGetReviewHistory = vi.mocked(getReviewHistory);
@@ -40,6 +43,7 @@ const inputText = "  Users can reset a forgotten password by email.  ";
 const analysisResponse: PersistedAnalysisResponse = {
   id: "00000000-0000-4000-8000-000000000001",
   createdAt: "2026-12-10T12:00:00.000Z",
+  reviewRevision: "a".repeat(64),
   inputText,
   extraction: {
     candidates: [
@@ -172,6 +176,7 @@ function createQualityReview(): AnalysisQualityReviewV1 {
 
 beforeEach(() => {
   mockedAnalyzeRequest.mockReset();
+  mockedGetAnalysisById.mockReset();
   mockedGetLatestAnalysis.mockReset().mockResolvedValue(null);
   mockedSaveReviewItems.mockReset().mockImplementation(
     async (analysisId, reviewItems) => ({
@@ -335,6 +340,39 @@ describe("RequestInputCard analysis submission", () => {
     expect(within(informationGapCard).getByText("Rejected")).toBeTruthy();
     await screen.findByText("Review changes saved.");
     expect(mockedSaveReviewItems).toHaveBeenCalledTimes(3);
+  });
+
+  it("refreshes the saved review after a stale update conflict", async () => {
+    mockedGetLatestAnalysis.mockResolvedValue(analysisResponse);
+    mockedGetAnalysisById.mockResolvedValue(analysisResponse);
+    mockedSaveReviewItems.mockRejectedValue(
+      new AnalysisRequestError(
+        "This review changed elsewhere. Refresh the latest review state before trying again.",
+        "REVIEW_CONFLICT",
+        409,
+      ),
+    );
+    render(<RequestInputCard />);
+
+    await screen.findByText("Restored your previous analysis and review decisions.");
+    const requirementCard = document.querySelector<HTMLElement>(
+      "[data-review-status]",
+    );
+    expect(requirementCard).toBeTruthy();
+    fireEvent.click(
+      within(requirementCard!).getByRole("button", { name: "Accept" }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "changed elsewhere",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh latest review state" }),
+    );
+
+    expect(await screen.findByText("Latest review state loaded.")).toBeTruthy();
+    expect(mockedGetAnalysisById).toHaveBeenCalledWith(analysisResponse.id);
+    expect(requirementCard?.getAttribute("data-review-status")).toBe("pending");
   });
 
   it("shows the AI quality report returned with an analysis", async () => {

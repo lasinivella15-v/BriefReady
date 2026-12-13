@@ -1,5 +1,6 @@
 import type { RequestHandler } from "express";
 import {
+  changePasswordSchema,
   loginSchema,
   signupSchema,
 } from "../schemas/auth.schema.js";
@@ -96,6 +97,53 @@ export function createLogoutController(
         authService.revokeSession(sessionToken);
       }
       clearSessionCookie(response, secureCookies);
+      response.status(204).end();
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
+export function createChangePasswordController(
+  authService: AuthService,
+  secureCookies: boolean,
+): RequestHandler {
+  return async (request, response, next) => {
+    const parsedBody = changePasswordSchema.safeParse(request.body);
+    if (!parsedBody.success) {
+      response.status(400).json({
+        error: {
+          code: "INVALID_PASSWORD_CHANGE",
+          message:
+            "Provide your current password and a new password between 12 and 128 characters.",
+          details: parsedBody.error.issues.map((issue) => ({
+            path: issue.path.length > 0 ? issue.path.join(".") : "body",
+            message: issue.message,
+          })),
+        },
+      });
+      return;
+    }
+
+    const userId = request.auth?.user.id;
+    if (!userId) {
+      next(
+        new ApiError(
+          401,
+          "UNAUTHENTICATED",
+          "A valid session is required.",
+        ),
+      );
+      return;
+    }
+
+    try {
+      const session = await authService.changePassword(
+        userId,
+        parsedBody.data.currentPassword,
+        parsedBody.data.newPassword,
+      );
+      setSessionCookie(response, session.sessionToken, secureCookies);
       response.status(204).end();
     } catch (error) {
       next(error);

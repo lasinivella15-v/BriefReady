@@ -118,6 +118,31 @@ describe("AnalysisHistoryPage", () => {
     expect(window.location.pathname).toBe("/analyses/analysis-1");
   });
 
+  it("filters review status only after loading the latest three analyses", async () => {
+    mockedGetAnalysisHistory.mockResolvedValue(createHistoryPage(sampleAnalyses));
+    render(<AnalysisHistoryPageView scope="needs-review" />);
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Needs review in the latest three",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("link", {
+        name: "Open analysis: Bakery website with online ordering.",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("link", {
+        name: "Open analysis: Mobile app for a local bookshop.",
+      }),
+    ).toBeNull();
+    expect(mockedGetAnalysisHistory).toHaveBeenCalledWith(3, 0);
+    expect(screen.queryByRole("navigation", {
+      name: "Analysis history pagination",
+    })).toBeNull();
+  });
+
   it("searches descriptions and filters by review status", async () => {
     mockedGetAnalysisHistory.mockImplementation(
       async (_limit, _offset, filters) => {

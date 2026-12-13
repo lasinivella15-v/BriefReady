@@ -47,6 +47,7 @@ function historyPage(
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/");
   vi.mocked(getAnalysisHistory).mockReset();
   vi.mocked(getLatestAnalysis).mockReset().mockResolvedValue(null);
 });
@@ -115,6 +116,67 @@ describe("authenticated dashboard", () => {
     expect(metrics.textContent).toContain("Among the latest 2");
     expect(metrics.textContent).toContain("In the latest 2 analyses");
     expect(metrics.textContent).toContain("6");
+  });
+
+  it("makes dashboard statistics link to account history and the latest-three views", async () => {
+    const analyses: AnalysisHistoryPage["analyses"] = [
+      { ...recentAnalysis, id: "latest-1", requirementCount: 2 },
+      {
+        ...recentAnalysis,
+        id: "latest-2",
+        status: "reviewed",
+        requirementCount: 3,
+      },
+      { ...recentAnalysis, id: "latest-3", requirementCount: 4 },
+      { ...recentAnalysis, id: "older-1", requirementCount: 20 },
+      {
+        ...recentAnalysis,
+        id: "older-2",
+        status: "reviewed",
+        requirementCount: 30,
+      },
+    ];
+    vi.mocked(getAnalysisHistory).mockResolvedValue({
+      analyses,
+      pagination: {
+        limit: 5,
+        offset: 0,
+        total: 12,
+        hasMore: true,
+      },
+    });
+    vi.mocked(getLatestAnalysis).mockResolvedValue(null);
+    render(<HomePage />);
+
+    const savedAnalyses = await screen.findByRole("link", {
+      name: "Saved analyses: 12. Across your account",
+    });
+    const needsReview = await screen.findByRole("link", {
+      name: "Needs review: 2. Among the latest 3",
+    });
+    const requirements = await screen.findByRole("link", {
+      name: "Requirements: 9. In the latest 3 analyses",
+    });
+
+    expect(savedAnalyses.getAttribute("href")).toBe("/history");
+    expect(needsReview.getAttribute("href")).toBe(
+      "/history/recent/needs-review",
+    );
+    const requirementSnapshotQuery =
+      "?analysisId=latest-1&analysisId=latest-2&analysisId=latest-3";
+    expect(requirements.getAttribute("href")).toBe(
+      `/history/recent/requirements${requirementSnapshotQuery}`,
+    );
+
+    fireEvent.click(savedAnalyses);
+    expect(window.location.pathname).toBe("/history");
+    window.history.replaceState(null, "", "/");
+    fireEvent.click(needsReview);
+    expect(window.location.pathname).toBe("/history/recent/needs-review");
+    window.history.replaceState(null, "", "/");
+    fireEvent.click(requirements);
+    expect(window.location.pathname).toBe("/history/recent/requirements");
+    expect(window.location.search).toBe(requirementSnapshotQuery);
   });
 
   it("shows an empty state and keeps the new-analysis workflow available", async () => {

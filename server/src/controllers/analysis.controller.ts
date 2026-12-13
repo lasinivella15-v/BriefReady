@@ -3,6 +3,7 @@ import {
   InvalidRiskFindingHistoryQueryError,
   StaleRiskFindingReviewError,
   IdempotencyKeyConflictError,
+  ReviewRevisionConflictError,
   type AnalysisRateLimitConfig,
   type AnalysisRepository,
 } from "../repositories/analysis.repository.js";
@@ -825,6 +826,7 @@ export function createReviewUpdateController(
         parsedId.data,
         userId,
         parsedBody.data.reviewItems,
+        parsedBody.data.expectedRevision,
       );
       if (!updatedAnalysis) {
         next(
@@ -839,6 +841,16 @@ export function createReviewUpdateController(
 
       response.status(200).json(updatedAnalysis);
     } catch (error) {
+      if (error instanceof ReviewRevisionConflictError) {
+        next(
+          new ApiError(
+            409,
+            "REVIEW_CONFLICT",
+            "This review changed elsewhere. Refresh the latest review state before trying again.",
+          ),
+        );
+        return;
+      }
       next(error);
     }
   };

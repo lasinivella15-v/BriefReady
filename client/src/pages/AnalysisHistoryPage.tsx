@@ -28,6 +28,8 @@ import {
 
 const pageSize = 10;
 
+export type AnalysisHistoryScope = "needs-review";
+
 const statusPresentation: Record<
   AnalysisHistoryStatus,
   { label: string; className: string }
@@ -53,7 +55,11 @@ function formatCreatedAt(value: string): string {
   }).format(date);
 }
 
-export default function AnalysisHistoryPage() {
+export default function AnalysisHistoryPage({
+  scope,
+}: {
+  scope?: AnalysisHistoryScope;
+}) {
   const [analyses, setAnalyses] = useState<AnalysisHistorySummary[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -81,18 +87,28 @@ export default function AnalysisHistoryPage() {
     setIsLoading(true);
     setErrorMessage("");
 
-    void getAnalysisHistory(pageSize, offset, {
-      search: debouncedSearch,
-      status: statusFilter,
-      sort: sortOrder,
-    })
+    const historyRequest = scope
+      ? getAnalysisHistory(3, 0)
+      : getAnalysisHistory(pageSize, offset, {
+          search: debouncedSearch,
+          status: statusFilter,
+          sort: sortOrder,
+        });
+
+    void historyRequest
       .then((page) => {
         if (!active) {
           return;
         }
-        setAnalyses(page.analyses);
-        setTotal(page.pagination.total);
-        setHasMore(page.pagination.hasMore);
+        const nextAnalyses =
+          scope === "needs-review"
+            ? page.analyses.filter(
+                (analysis) => analysis.status === "needs_review",
+              )
+            : page.analyses;
+        setAnalyses(nextAnalyses);
+        setTotal(scope ? nextAnalyses.length : page.pagination.total);
+        setHasMore(scope ? false : page.pagination.hasMore);
       })
       .catch((error: unknown) => {
         if (!active) {
@@ -113,12 +129,16 @@ export default function AnalysisHistoryPage() {
     return () => {
       active = false;
     };
-  }, [offset, retryCount, debouncedSearch, statusFilter, sortOrder]);
+  }, [offset, retryCount, debouncedSearch, statusFilter, sortOrder, scope]);
 
   const currentPage = Math.floor(offset / pageSize) + 1;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   const firstItem = total === 0 ? 0 : offset + 1;
   const lastItem = Math.min(offset + analyses.length, total);
+  const pageHeading =
+    scope === "needs-review"
+      ? "Needs review in the latest three"
+      : "Analysis history";
 
   function handleSearchChange(value: string) {
     setSearch(value);
@@ -137,15 +157,32 @@ export default function AnalysisHistoryPage() {
           <div className="br-history-heading">
             <p className="br-eyebrow flex items-center gap-2">
               <FolderClock size={15} aria-hidden="true" />
-              Your project archive
+              {scope ? "Dashboard snapshot" : "Your project archive"}
             </p>
             <h1 id="history-heading" className="br-page-title mt-3">
-              Analysis history
+              {pageHeading}
             </h1>
             <p className="br-body-muted mt-3 max-w-2xl sm:text-base">
-              Find a previous project brief and see which analyses still need
-              your review.
+              {scope === "needs-review"
+                ? "Review the latest analyses that still have requirements needing your attention."
+                : "Find a previous project brief and see which analyses still need your review."}
             </p>
+            {scope && (
+              <a
+                href="/history"
+                onClick={(event) => {
+                  if (!shouldHandleClientNavigation(event)) {
+                    return;
+                  }
+                  event.preventDefault();
+                  navigateTo("/history");
+                }}
+                className="br-btn br-btn-quiet br-btn-sm mt-4 w-fit"
+              >
+                View full history
+                <ArrowUpRight size={15} aria-hidden="true" />
+              </a>
+            )}
           </div>
           <div className="br-history-total" aria-live="polite">
             <span className="br-history-total-icon">
@@ -153,12 +190,16 @@ export default function AnalysisHistoryPage() {
             </span>
             <span className="br-history-total-copy">
               <span className="br-history-total-label">
-                {debouncedSearch || statusFilter !== "all"
-                  ? "Matching analyses"
-                  : "Saved analyses"}
+                {scope === "needs-review"
+                  ? "Analyses needing review"
+                  : debouncedSearch || statusFilter !== "all"
+                    ? "Matching analyses"
+                    : "Saved analyses"}
               </span>
               <span className="br-history-total-value">
-                {isLoading || errorMessage ? "—" : total.toLocaleString()}
+                {isLoading || errorMessage
+                  ? "—"
+                  : total.toLocaleString()}
               </span>
             </span>
           </div>
@@ -168,7 +209,10 @@ export default function AnalysisHistoryPage() {
           className="br-card br-history-panel mt-6 p-4 sm:p-6"
           aria-busy={isLoading}
         >
-          <div className="br-history-toolbar">
+          <div
+            className={scope ? "hidden" : "br-history-toolbar"}
+            hidden={Boolean(scope)}
+          >
             <label className="br-history-search">
               <span className="sr-only">Search all saved client requests</span>
               <Search
@@ -231,8 +275,9 @@ export default function AnalysisHistoryPage() {
             </label>
           </div>
           <p className="br-history-filter-note">
-            Search, status filters, and sorting apply across all saved analyses.
-            Status sorting places analyses needing review first.
+            {scope === "needs-review"
+              ? "Only analyses needing review are shown from the latest three saved analyses."
+              : "Search, status filters, and sorting apply across all saved analyses. Status sorting places analyses needing review first."}
           </p>
 
           {isLoading && (
@@ -276,6 +321,7 @@ export default function AnalysisHistoryPage() {
 
           {!isLoading &&
             !errorMessage &&
+            !scope &&
             total === 0 &&
             (debouncedSearch || statusFilter !== "all") && (
               <div className="br-empty-state br-history-empty mt-5 px-5 py-10 text-center">
@@ -303,7 +349,7 @@ export default function AnalysisHistoryPage() {
               </div>
             )}
 
-          {!isLoading && !errorMessage && total === 0 && !debouncedSearch && statusFilter === "all" && (
+          {!isLoading && !errorMessage && !scope && total === 0 && !debouncedSearch && statusFilter === "all" && (
             <div className="br-empty-state br-history-empty mt-5 px-5 py-12 text-center">
               <span className="br-history-empty-icon">
                 <FileSearch size={22} aria-hidden="true" />
@@ -325,8 +371,41 @@ export default function AnalysisHistoryPage() {
             </div>
           )}
 
+          {!isLoading && !errorMessage && scope && total === 0 && (
+            <div className="br-empty-state br-history-empty mt-5 px-5 py-12 text-center">
+              <span className="br-history-empty-icon">
+                <FileSearch size={22} aria-hidden="true" />
+              </span>
+              <h2 className="br-section-title mt-4">
+                {scope === "needs-review"
+                  ? "Nothing needs review right now"
+                  : "No recent analyses yet"}
+              </h2>
+              <p className="br-body-muted mx-auto mt-2 max-w-md">
+                {scope === "needs-review"
+                  ? "The latest three saved analyses have no requirements waiting for review."
+                  : "Your latest analyses will appear here after you analyse a client request."}
+              </p>
+              <a
+                href="/history"
+                onClick={(event) => {
+                  if (!shouldHandleClientNavigation(event)) {
+                    return;
+                  }
+                  event.preventDefault();
+                  navigateTo("/history");
+                }}
+                className="br-btn br-btn-secondary mt-5"
+              >
+                View full history
+                <ArrowUpRight size={15} aria-hidden="true" />
+              </a>
+            </div>
+          )}
+
           {!isLoading &&
             !errorMessage &&
+            !scope &&
             total > 0 &&
             analyses.length === 0 && (
               <div className="br-empty-state br-history-empty mt-5 px-5 py-10 text-center">
@@ -421,7 +500,10 @@ export default function AnalysisHistoryPage() {
                 </ul>
               )}
 
-              <div className="br-history-pagination mt-5">
+              <div
+                className={scope ? "hidden" : "br-history-pagination mt-5"}
+                hidden={Boolean(scope)}
+              >
                 <div className="br-history-pagination-summary" aria-live="polite">
                   <p>
                     Showing {firstItem}–{lastItem} of {total} · Page{" "}

@@ -162,6 +162,63 @@ export class AuthService {
     return this.createSession(user, previousSessionToken);
   }
 
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<AuthSessionResult> {
+    const storedUser = this.authRepository.getStoredUserById(userId);
+    if (!storedUser) {
+      throw this.invalidCurrentPasswordError();
+    }
+
+    const currentPasswordMatches = await this.passwordHasher.verify(
+      storedUser.passwordHash,
+      currentPassword,
+    );
+    if (!currentPasswordMatches) {
+      throw this.invalidCurrentPasswordError();
+    }
+    if (currentPassword === newPassword) {
+      throw new ApiError(
+        400,
+        "PASSWORD_UNCHANGED",
+        "Choose a new password that differs from your current password.",
+      );
+    }
+
+    await this.assertPasswordAllowed(newPassword);
+    const updatedPasswordHash = await this.passwordHasher.hash(newPassword);
+    const now = this.now();
+    const sessionToken = this.createValidatedSessionToken();
+    const expiresAt = new Date(now.getTime() + sessionLifetimeMs).toISOString();
+    const didUpdate = this.authRepository.updatePasswordAndRotateSessions(
+      userId,
+      storedUser.passwordHash,
+      updatedPasswordHash,
+      now.toISOString(),
+      hashSessionToken(sessionToken),
+      expiresAt,
+    );
+
+    if (!didUpdate) {
+      throw new ApiError(
+        409,
+        "PASSWORD_CHANGE_CONFLICT",
+        "Your password changed during this request. Please try again.",
+      );
+    }
+
+    return {
+      user: {
+        id: storedUser.id,
+        email: storedUser.email,
+        createdAt: storedUser.createdAt,
+      },
+      sessionToken,
+    };
+  }
+
   authenticate(sessionToken: string): AuthenticatedUser | null {
     return this.authRepository.getActiveSessionUser(
       hashSessionToken(sessionToken),
@@ -180,11 +237,7 @@ export class AuthService {
     user: AuthenticatedUser,
     previousSessionToken?: string,
   ): Promise<AuthSessionResult> {
-    const sessionToken = this.createSessionToken();
-    if (!/^[a-f0-9]{64}$/.test(sessionToken)) {
-      throw new Error("Session token generator returned an invalid token.");
-    }
-
+    const sessionToken = this.createValidatedSessionToken();
     const createdAt = this.now();
     const expiresAt = new Date(
       createdAt.getTime() + sessionLifetimeMs,
@@ -204,11 +257,28 @@ export class AuthService {
     return { user, sessionToken };
   }
 
+  private createValidatedSessionToken(): string {
+    const sessionToken = this.createSessionToken();
+    if (!/^[a-f0-9]{64}$/.test(sessionToken)) {
+      throw new Error("Session token generator returned an invalid token.");
+    }
+
+    return sessionToken;
+  }
+
   private invalidCredentialsError(): ApiError {
     return new ApiError(
       401,
       "INVALID_CREDENTIALS",
       "Email or password is incorrect.",
+    );
+  }
+
+  private invalidCurrentPasswordError(): ApiError {
+    return new ApiError(
+      401,
+      "INVALID_CURRENT_PASSWORD",
+      "Current password is incorrect.",
     );
   }
 }

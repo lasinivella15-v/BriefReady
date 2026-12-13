@@ -3,7 +3,10 @@ import AppLayout from "./components/AppLayout";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import AuthPage, { type AuthMode } from "./pages/AuthPage";
-import AnalysisHistoryPage from "./pages/AnalysisHistoryPage";
+import AnalysisHistoryPage, {
+  type AnalysisHistoryScope,
+} from "./pages/AnalysisHistoryPage";
+import RecentRequirementsPage from "./pages/RecentRequirementsPage";
 import HomePage from "./pages/HomePage";
 import SavedAnalysisPage from "./pages/SavedAnalysisPage";
 import { authenticationExpiredEvent } from "./services/authEvents";
@@ -36,6 +39,14 @@ function AppRoutes() {
   } = useAuth();
   const pathname = usePathname();
   const [sessionExpired, setSessionExpired] = useState(false);
+  const analysisHistoryScope: AnalysisHistoryScope | undefined =
+    pathname === "/history/recent/needs-review"
+      ? "needs-review"
+      : undefined;
+  const isRecentRequirementsPath =
+    pathname === "/history/recent/requirements";
+  const isAnalysisHistoryPath =
+    pathname === "/history" || analysisHistoryScope !== undefined;
   const isPrivacyPath = pathname === "/privacy";
   const isAuthPath = pathname === "/login" || pathname === "/signup";
   const isPortalPath = /^\/portal\/[^/]+$/.test(pathname);
@@ -159,8 +170,13 @@ function AppRoutes() {
         >
           <LatestAnalysisJsonPage />
         </Suspense>
-      ) : pathname === "/history" ? (
-        <AnalysisHistoryPage />
+      ) : isAnalysisHistoryPath ? (
+        <AnalysisHistoryPage
+          key={pathname}
+          scope={analysisHistoryScope}
+        />
+      ) : isRecentRequirementsPath ? (
+        <RecentRequirementsPage key={pathname} />
       ) : savedAnalysisMatch ? (
         <SavedAnalysisPage
           key={savedAnalysisMatch[1]}

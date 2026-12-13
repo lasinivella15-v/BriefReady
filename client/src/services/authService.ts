@@ -68,6 +68,18 @@ function friendlyError(status: number, code: string | null): string {
   if (code === "INVALID_CREDENTIALS") {
     return "Email or password is incorrect.";
   }
+  if (code === "INVALID_CURRENT_PASSWORD") {
+    return "Current password is incorrect.";
+  }
+  if (code === "PASSWORD_UNCHANGED") {
+    return "Choose a new password that differs from your current password.";
+  }
+  if (code === "PASSWORD_CHANGE_CONFLICT") {
+    return "Your password changed during this request. Please try again.";
+  }
+  if (code === "INVALID_PASSWORD_CHANGE") {
+    return "Use your current password and a new password between 12 and 128 characters.";
+  }
   if (code === "VALIDATION_ERROR") {
     return "Please check your email and password, then try again.";
   }
@@ -175,6 +187,17 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
 
 export async function logout(): Promise<void> {
   await request(`${endpoint}/logout`, { method: "POST" });
+}
+
+export async function changePassword(credentials: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<void> {
+  await request(`${endpoint}/change-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(credentials),
+  });
 }
 
 export function notifyAuthenticationExpired(): void {

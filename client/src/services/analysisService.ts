@@ -3,6 +3,7 @@ import type {
   AnalysisHistoryPage,
   AnalysisHistorySummary,
   AnalysisHistorySort,
+  RecentRequirementRecord,
   CheckedRequirementCandidate,
   ExtractionCategory,
   PersistedAnalysisResponse,
@@ -121,6 +122,10 @@ const apiErrorMessages = new Map<string, string>([
   [
     "INVALID_REVIEW_UPDATE",
     "Your review changes couldn't be saved. Please try again.",
+  ],
+  [
+    "REVIEW_CONFLICT",
+    "This review changed elsewhere. Refresh the latest review state before trying again.",
   ],
   [
     "INVALID_DELIVERABLE_CHECKLIST_UPDATE",
@@ -858,6 +863,8 @@ function isPersistedAnalysisResponse(
     !isRecord(value) ||
     typeof value.id !== "string" ||
     typeof value.createdAt !== "string" ||
+    typeof value.reviewRevision !== "string" ||
+    !/^[a-f0-9]{64}$/.test(value.reviewRevision) ||
     !isAnalysisExtractionResponse(value, originalInputText) ||
     !Array.isArray(value.reviewItems) ||
     !value.reviewItems.every(isPersistedReviewItem)
@@ -1066,6 +1073,109 @@ export async function getAnalysisHistory(
     );
   }
   return body;
+}
+
+function mapRequirementRecords(
+  analysis: PersistedAnalysisResponse,
+  summary: Pick<AnalysisHistorySummary, "id" | "description" | "createdAt">,
+): RecentRequirementRecord[] {
+  const requirements = analysis.extraction.analysisOutput?.requirements ?? [];
+  const reviewStatusByCandidateId = new Map(
+    analysis.reviewItems.map((item) => [item.temporaryId, item.status]),
+  );
+
+  return requirements.map((requirement) => {
+    const reviewStatus = reviewStatusByCandidateId.get(
+      requirement.candidateTemporaryId,
+    );
+    if (!reviewStatus) {
+      throw new AnalysisRequestError(
+        "A requirement is missing its saved review state. Please reload your history.",
+        "INVALID_RESPONSE",
+        200,
+      );
+    }
+
+    return {
+      analysisId: summary.id,
+      analysisDescription: summary.description,
+      analysisCreatedAt: summary.createdAt,
+      requirement,
+      reviewStatus,
+    };
+  });
+}
+
+export async function getRequirementRecordsForAnalyses(
+  analyses: AnalysisHistorySummary[],
+): Promise<RecentRequirementRecord[]> {
+  const analysisRecords = await Promise.all(
+    analyses.map(async (summary) =>
+      mapRequirementRecords(await getAnalysisById(summary.id), summary),
+    ),
+  );
+
+  return analysisRecords.flat();
+}
+
+export async function getRequirementRecordsForAnalysisIds(
+  analysisIds: string[],
+): Promise<RecentRequirementRecord[]> {
+  const analysisRecords = await Promise.all(
+    analysisIds.map(async (analysisId) => {
+      const analysis = await getAnalysisById(analysisId);
+      return mapRequirementRecords(analysis, {
+        id: analysis.id,
+        description: analysis.inputText.trim().slice(0, 160),
+        createdAt: analysis.createdAt,
+      });
+    }),
+  );
+
+  return analysisRecords.flat();
+}
+
+export async function updateRequirementReviewStatus(
+  analysisId: string,
+  candidateTemporaryId: string,
+  status: Exclude<PersistedReviewItem["status"], "pending">,
+): Promise<PersistedReviewItem["status"]> {
+  const analysis = await getAnalysisById(analysisId);
+  let foundReviewItem = false;
+  const reviewItems = analysis.reviewItems.map((item) => {
+    if (item.temporaryId !== candidateTemporaryId) {
+      return item;
+    }
+
+    foundReviewItem = true;
+    return { ...item, status };
+  });
+
+  if (!foundReviewItem) {
+    throw new AnalysisRequestError(
+      "The requirement review item is no longer available. Reload the analysis and try again.",
+      "INVALID_RESPONSE",
+      200,
+    );
+  }
+
+  const updatedAnalysis = await saveReviewItems(
+    analysisId,
+    reviewItems,
+    analysis.reviewRevision,
+  );
+  const updatedReviewItem = updatedAnalysis.reviewItems.find(
+    (item) => item.temporaryId === candidateTemporaryId,
+  );
+  if (!updatedReviewItem) {
+    throw new AnalysisRequestError(
+      "The updated review status could not be confirmed. Reload the analysis.",
+      "INVALID_RESPONSE",
+      200,
+    );
+  }
+
+  return updatedReviewItem.status;
 }
 
 function isReviewHistoryEvent(value: unknown): value is ReviewHistoryEvent {
@@ -1460,10 +1570,11 @@ export async function submitClientClarificationAnswer(
 export async function saveReviewItems(
   analysisId: string,
   reviewItems: PersistedReviewItem[],
+  expectedRevision: string,
 ): Promise<PersistedAnalysisResponse> {
   const { body, status } = await requestJson(
     `${endpoint}/${encodeURIComponent(analysisId)}/review`,
-    jsonRequest("PUT", { reviewItems }),
+    jsonRequest("PUT", { expectedRevision, reviewItems }),
   );
 
   if (!isPersistedAnalysisResponse(body) || body.id !== analysisId) {

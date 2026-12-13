@@ -6,12 +6,15 @@ import {
   getAnalysisById,
   AnalysisRequestError,
   getAnalysisHistory,
+  getRequirementRecordsForAnalysisIds,
+  getRequirementRecordsForAnalyses,
   getLatestAnalysis,
   getRiskFindingDecision,
   getRiskFindingDecisionHistory,
   saveReviewItems,
   saveRiskFindingDecision,
   updateDeliverableChecklist,
+  updateRequirementReviewStatus,
   updateRiskFindingReviewNote,
 } from "./analysisService";
 import type { PersistedAnalysisResponse } from "../types/analysis";
@@ -21,6 +24,7 @@ const inputText = "  Users can reset a forgotten password by email.  ";
 const responseBody: PersistedAnalysisResponse = {
   id: "00000000-0000-4000-8000-000000000001",
   createdAt: "2026-12-10T12:00:00.000Z",
+  reviewRevision: "a".repeat(64),
   inputText,
   extraction: {
     candidates: [
@@ -601,14 +605,106 @@ describe("analyzeRequest", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(
-      saveReviewItems(responseBody.id, reviewItems),
+      saveReviewItems(
+        responseBody.id,
+        reviewItems,
+        responseBody.reviewRevision,
+      ),
     ).resolves.toEqual({ ...responseBody, reviewItems });
     expect(fetchMock).toHaveBeenCalledWith(
       `/api/v1/analyses/${responseBody.id}/review`,
       {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reviewItems }),
+        body: JSON.stringify({
+          expectedRevision: responseBody.reviewRevision,
+          reviewItems,
+        }),
+        credentials: "include",
+      },
+    );
+  });
+
+  it("reports a stale review revision as a refreshable conflict", async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({ error: { code: "REVIEW_CONFLICT" } }, 409),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      saveReviewItems(
+        responseBody.id,
+        responseBody.reviewItems,
+        responseBody.reviewRevision,
+      ),
+    ).rejects.toMatchObject({
+      code: "REVIEW_CONFLICT",
+      status: 409,
+      message:
+        "This review changed elsewhere. Refresh the latest review state before trying again.",
+    });
+  });
+
+  it("updates one requirement status while preserving the complete review set and notes", async () => {
+    const initialReviewItems = [
+      {
+        temporaryId: "candidate-1",
+        status: "pending" as const,
+        editedDescription: "Edited description.",
+        reviewNote: "Existing owner note.",
+      },
+    ];
+    const updatedReviewItems = [
+      {
+        ...initialReviewItems[0],
+        status: "accepted" as const,
+      },
+    ];
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            ...responseBody,
+            reviewItems: initialReviewItems,
+          },
+          200,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            ...responseBody,
+            reviewRevision: "b".repeat(64),
+            reviewItems: updatedReviewItems,
+          },
+          200,
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      updateRequirementReviewStatus(
+        responseBody.id,
+        "candidate-1",
+        "accepted",
+      ),
+    ).resolves.toBe("accepted");
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      `/api/v1/analyses/${responseBody.id}`,
+      { credentials: "include" },
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      `/api/v1/analyses/${responseBody.id}/review`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expectedRevision: responseBody.reviewRevision,
+          reviewItems: updatedReviewItems,
+        }),
         credentials: "include",
       },
     );
@@ -879,6 +975,78 @@ describe("getAnalysisById", () => {
       code: "ANALYSIS_NOT_FOUND",
       status: 404,
     });
+  });
+});
+
+describe("getRequirementRecordsForAnalyses", () => {
+  it("preserves requirement and review identifiers while associating each record with its analysis", async () => {
+    const analysis = {
+      ...responseBody,
+      extraction: {
+        ...responseBody.extraction,
+        analysisOutput: createAnalysisOutput(),
+      },
+    };
+    const fetchMock = vi.fn(async () => jsonResponse(analysis, 200));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      getRequirementRecordsForAnalyses([
+        {
+          id: analysis.id,
+          description: "Password reset flow",
+          createdAt: analysis.createdAt,
+          status: "needs_review",
+          requirementCount: 1,
+        },
+      ]),
+    ).resolves.toMatchObject([
+      {
+        analysisId: analysis.id,
+        analysisDescription: "Password reset flow",
+        requirement: {
+          id: "requirement-1",
+          candidateTemporaryId: "candidate-1",
+        },
+        reviewStatus: "pending",
+      },
+    ]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/v1/analyses/${analysis.id}`,
+      { credentials: "include" },
+    );
+  });
+
+  it("loads an explicitly selected analysis snapshot without re-querying history", async () => {
+    const analysis = {
+      ...responseBody,
+      extraction: {
+        ...responseBody.extraction,
+        analysisOutput: createAnalysisOutput(),
+      },
+    };
+    const fetchMock = vi.fn(async () => jsonResponse(analysis, 200));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      getRequirementRecordsForAnalysisIds([analysis.id]),
+    ).resolves.toMatchObject([
+      {
+        analysisId: analysis.id,
+        analysisDescription: inputText.trim().slice(0, 160),
+        analysisCreatedAt: analysis.createdAt,
+        requirement: {
+          id: "requirement-1",
+          candidateTemporaryId: "candidate-1",
+        },
+        reviewStatus: "pending",
+      },
+    ]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/v1/analyses/${analysis.id}`,
+      { credentials: "include" },
+    );
   });
 });
 

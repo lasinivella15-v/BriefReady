@@ -95,15 +95,19 @@ export class AuthRepository {
   }
 
   getUserById(id: string): AuthenticatedUser | null {
-    const user = toStoredUser(
+    const user = this.getStoredUserById(id);
+
+    return user ? toAuthenticatedUser(user) : null;
+  }
+
+  getStoredUserById(id: string): StoredUser | null {
+    return toStoredUser(
       this.database
         .prepare(
           "SELECT id, email, password_hash, created_at FROM users WHERE id = ?",
         )
         .get(id),
     );
-
-    return user ? toAuthenticatedUser(user) : null;
   }
 
   createSession(
@@ -168,6 +172,57 @@ export class AuthRepository {
          WHERE id = ? AND password_hash = ?`,
       )
       .run(updatedPasswordHash, updatedAt, userId, expectedPasswordHash);
+  }
+
+  updatePasswordAndRotateSessions(
+    userId: string,
+    expectedPasswordHash: string,
+    updatedPasswordHash: string,
+    updatedAt: string,
+    sessionTokenHash: string,
+    sessionExpiresAt: string,
+  ): boolean {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const updateResult = this.database
+        .prepare(
+          `UPDATE users
+           SET password_hash = ?, updated_at = ?
+           WHERE id = ? AND password_hash = ?`,
+        )
+        .run(
+          updatedPasswordHash,
+          updatedAt,
+          userId,
+          expectedPasswordHash,
+        );
+
+      if (updateResult.changes === 0 || updateResult.changes === 0n) {
+        this.database.exec("ROLLBACK");
+        return false;
+      }
+
+      this.database
+        .prepare(
+          `UPDATE sessions
+           SET revoked_at = ?
+           WHERE user_id = ? AND revoked_at IS NULL`,
+        )
+        .run(updatedAt, userId);
+      this.database
+        .prepare(
+          `INSERT INTO sessions
+            (session_token_hash, user_id, expires_at, created_at, revoked_at)
+           VALUES (?, ?, ?, ?, NULL)`,
+        )
+        .run(sessionTokenHash, userId, sessionExpiresAt, updatedAt);
+
+      this.database.exec("COMMIT");
+      return true;
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   getActiveSessionUser(

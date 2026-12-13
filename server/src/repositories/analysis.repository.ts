@@ -42,6 +42,34 @@ export class IdempotencyKeyConflictError extends Error {
   }
 }
 
+export class ReviewRevisionConflictError extends Error {
+  constructor() {
+    super("The analysis review has changed since it was loaded.");
+    this.name = "ReviewRevisionConflictError";
+  }
+}
+
+function calculateReviewRevision(reviewItems: PersistedReviewItem[]): string {
+  const canonicalReviewItems = reviewItems
+    .map((item) => ({
+      temporaryId: item.temporaryId,
+      status: item.status,
+      editedDescription: item.editedDescription,
+      reviewNote: item.reviewNote ?? null,
+    }))
+    .sort((left, right) =>
+      left.temporaryId < right.temporaryId
+        ? -1
+        : left.temporaryId > right.temporaryId
+          ? 1
+          : 0,
+    );
+
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalReviewItems))
+    .digest("hex");
+}
+
 export interface AnalysisRateLimitConfig {
   maxRequests: number;
   windowMs: number;
@@ -834,9 +862,12 @@ export class AnalysisRepository {
            analyses.id,
            substr(trim(analyses.input_text), 1, 160) AS description,
            analyses.created_at,
-           (
-             SELECT COUNT(*) FROM analysis_review_items AS review_items
-             WHERE review_items.analysis_id = analyses.id
+           COALESCE(
+             json_array_length(
+               analyses.extraction_json,
+               '$.analysisOutput.requirements'
+             ),
+             0
            ) AS requirement_count,
            (
              SELECT COUNT(*) FROM analysis_review_items AS pending_items
@@ -1827,16 +1858,23 @@ export class AnalysisRepository {
   updateReviewItems(
     id: string,
     reviewItems: PersistedReviewItem[],
+    expectedRevision: string,
   ): PersistedAnalysisResponse | null {
-    return this.updateReviewItemsScoped(id, reviewItems);
+    return this.updateReviewItemsScoped(id, reviewItems, expectedRevision);
   }
 
   updateReviewItemsForUser(
     id: string,
     userId: string,
     reviewItems: PersistedReviewItem[],
+    expectedRevision: string,
   ): PersistedAnalysisResponse | null {
-    return this.updateReviewItemsScoped(id, reviewItems, userId);
+    return this.updateReviewItemsScoped(
+      id,
+      reviewItems,
+      expectedRevision,
+      userId,
+    );
   }
 
   updateDeliverableChecklistForUser(
@@ -2095,6 +2133,7 @@ export class AnalysisRepository {
   private updateReviewItemsScoped(
     id: string,
     reviewItems: PersistedReviewItem[],
+    expectedRevision: string,
     userId?: string,
   ): PersistedAnalysisResponse | null {
     const analysisQuery =
@@ -2133,6 +2172,10 @@ export class AnalysisRepository {
       if (!analysisRow) {
         this.database.exec("COMMIT");
         return null;
+      }
+
+      if (this.getReviewRevision(id) !== expectedRevision) {
+        throw new ReviewRevisionConflictError();
       }
 
       const originalCandidates =
@@ -2335,7 +2378,42 @@ export class AnalysisRepository {
       inputText,
       extraction: savedExtraction,
       createdAt,
+      reviewRevision: calculateReviewRevision(reviewItems),
       reviewItems,
     };
+  }
+
+  private getReviewRevision(analysisId: string): string {
+    const rows = this.database
+      .prepare(
+        `SELECT temporary_id, status, edited_description, review_note
+         FROM analysis_review_items
+         WHERE analysis_id = ?
+         ORDER BY temporary_id`,
+      )
+      .all(analysisId);
+    const reviewItems = rows.map((row) => {
+      const status = requireText(row.status, "review status");
+      if (!isReviewStatus(status)) {
+        throw new Error("Stored analysis has an invalid review status.");
+      }
+
+      const editedDescription = row.edited_description;
+      if (
+        editedDescription !== null &&
+        typeof editedDescription !== "string"
+      ) {
+        throw new Error("Stored edited description is invalid.");
+      }
+
+      return {
+        temporaryId: requireText(row.temporary_id, "candidate id"),
+        status,
+        editedDescription,
+        reviewNote: requireNullableText(row.review_note, "review note"),
+      };
+    });
+
+    return calculateReviewRevision(reviewItems);
   }
 }

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const reviewUpdateSchema = z
   .object({
+    expectedRevision: z.string().regex(/^[a-f0-9]{64}$/),
     reviewItems: z
       .array(
         z

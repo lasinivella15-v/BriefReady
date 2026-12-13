@@ -149,7 +149,7 @@ test("analysis and review data survive reopening the SQLite database", () => {
         reviewNote: null,
         reviewNote: null,
       },
-    ]);
+    ], created.reviewRevision);
     repository.close();
 
     repository = new AnalysisRepository(databasePath);
@@ -167,6 +167,7 @@ test("analysis and review data survive reopening the SQLite database", () => {
         temporaryId: "candidate-1",
         status: "accepted",
         editedDescription: "Customers can browse bakery products.",
+        reviewNote: null,
         reviewNote: null,
       },
     ]);
@@ -337,9 +338,8 @@ test("versioned analysis output roundtrips without changing candidate review sta
         status: "accepted",
         editedDescription: "Customers can browse bakery products.",
         reviewNote: null,
-        reviewNote: null,
       },
-    ]);
+    ], created.reviewRevision);
     repository.close();
 
     repository = new AnalysisRepository(databasePath);
@@ -473,13 +473,18 @@ test("deliverable checklist states persist independently and preserve review dec
       extraction,
       "checklist-owner",
     );
-    repository.updateReviewItemsForUser(created.id, "checklist-owner", [
-      {
-        temporaryId: "stable-candidate-1",
-        status: "accepted",
-        editedDescription: null,
-      },
-    ]);
+    repository.updateReviewItemsForUser(
+      created.id,
+      "checklist-owner",
+      [
+        {
+          temporaryId: "stable-candidate-1",
+          status: "accepted",
+          editedDescription: null,
+        },
+      ],
+      created.reviewRevision,
+    );
 
     const firstUpdate = repository.updateDeliverableChecklistForUser(
       created.id,
@@ -580,20 +585,30 @@ test("review history records actor and ordered changes atomically", () => {
       { candidates: [candidate] },
       "history-owner",
     );
-    repository.updateReviewItemsForUser(created.id, "history-owner", [
-      {
-        temporaryId: "history-candidate",
-        status: "accepted",
-        editedDescription: "Customers can browse bakery products.",
-      },
-    ]);
-    repository.updateReviewItemsForUser(created.id, "history-owner", [
-      {
-        temporaryId: "history-candidate",
-        status: "rejected",
-        editedDescription: "Customers can browse bakery products.",
-      },
-    ]);
+    const acceptedReview = repository.updateReviewItemsForUser(
+      created.id,
+      "history-owner",
+      [
+        {
+          temporaryId: "history-candidate",
+          status: "accepted",
+          editedDescription: "Customers can browse bakery products.",
+        },
+      ],
+      created.reviewRevision,
+    );
+    repository.updateReviewItemsForUser(
+      created.id,
+      "history-owner",
+      [
+        {
+          temporaryId: "history-candidate",
+          status: "rejected",
+          editedDescription: "Customers can browse bakery products.",
+        },
+      ],
+      acceptedReview.reviewRevision,
+    );
 
     const history = repository.getReviewHistoryForUser(
       created.id,
@@ -611,13 +626,19 @@ test("review history records actor and ordered changes atomically", () => {
 
     assert.throws(
       () =>
-        repository.updateReviewItemsForUser(created.id, "history-owner", [
-          {
-            temporaryId: "history-candidate",
-            status: "invalid-status",
-            editedDescription: "This update must roll back.",
-          },
-        ]),
+        repository.updateReviewItemsForUser(
+          created.id,
+          "history-owner",
+          [
+            {
+              temporaryId: "history-candidate",
+              status: "invalid-status",
+              editedDescription: "This update must roll back.",
+            },
+          ],
+          repository.getByIdForUser(created.id, "history-owner")
+            .reviewRevision,
+        ),
       /Review item could not be read|status|invalid/,
     );
     const unchanged = repository.getByIdForUser(created.id, "history-owner");

@@ -10,6 +10,7 @@ import {
 import {
   analyzeRequest,
   AnalysisRequestError,
+  getAnalysisById,
   getLatestAnalysis,
   getReviewHistory,
   saveReviewItems,
@@ -42,6 +43,8 @@ export default function RequestInputCard() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRestoring, setIsRestoring] = useState(true);
   const [isSavingReview, setIsSavingReview] = useState(false);
+  const [isReviewConflict, setIsReviewConflict] = useState(false);
+  const [isRefreshingReview, setIsRefreshingReview] = useState(false);
   const [reviewHistory, setReviewHistory] = useState<ReviewHistoryEvent[]>([]);
   const [isReviewHistoryLoading, setIsReviewHistoryLoading] = useState(false);
   const [reviewHistoryError, setReviewHistoryError] = useState("");
@@ -49,7 +52,8 @@ export default function RequestInputCard() {
   const submissionInProgressRef = useRef(false);
   const idempotencyKeyRef = useRef<string | null>(null);
   const reviewSaveInProgressRef = useRef(false);
-  const isBusy = isRestoring || isSubmitting || isSavingReview;
+  const isBusy =
+    isRestoring || isSubmitting || isSavingReview || isRefreshingReview;
   const textareaDescriptionIds = [
     "request-instructions",
     "request-character-count",
@@ -120,12 +124,14 @@ export default function RequestInputCard() {
     setReviewItems(nextItems);
     setIsSavingReview(true);
     setPersistenceErrorMessage("");
+    setIsReviewConflict(false);
     setSubmissionMessage("");
 
     try {
       const savedAnalysis = await saveReviewItems(
         analysis.id,
         toPersistedReviewItems(nextItems, analysis.extraction.candidates),
+        analysis.reviewRevision,
       );
       setAnalysis(savedAnalysis);
       setReviewItems(restoreReviewItems(savedAnalysis));
@@ -138,14 +144,56 @@ export default function RequestInputCard() {
         setReviewHistoryError("Decision history couldn't be loaded.");
       }
       setSubmissionMessage("Review changes saved.");
-    } catch {
+    } catch (error) {
       setReviewItems(previousItems);
+      const isConflict =
+        error instanceof AnalysisRequestError &&
+        error.code === "REVIEW_CONFLICT";
+      setIsReviewConflict(isConflict);
       setPersistenceErrorMessage(
-        "Your review changes couldn't be saved. Please try again.",
+        isConflict
+          ? error.message
+          : "Your review changes couldn't be saved. Please try again.",
       );
     } finally {
       reviewSaveInProgressRef.current = false;
       setIsSavingReview(false);
+    }
+  }
+
+  async function refreshReviewState() {
+    if (!analysis || isRefreshingReview) {
+      return;
+    }
+
+    setIsRefreshingReview(true);
+    try {
+      const latestAnalysis = await getAnalysisById(analysis.id);
+      setAnalysis(latestAnalysis);
+      setReviewItems(restoreReviewItems(latestAnalysis));
+      setPersistenceErrorMessage("");
+      setIsReviewConflict(false);
+      setIsReviewHistoryLoading(true);
+      try {
+        const history = await getReviewHistory(latestAnalysis.id);
+        setReviewHistory(history.events);
+        setReviewHistoryError("");
+      } catch {
+        setReviewHistory([]);
+        setReviewHistoryError("Decision history couldn't be loaded.");
+      } finally {
+        setIsReviewHistoryLoading(false);
+      }
+      setSubmissionMessage("Latest review state loaded.");
+    } catch (error) {
+      setPersistenceErrorMessage(
+        error instanceof AnalysisRequestError
+          ? error.message
+          : "Couldn't refresh the latest review state. Please try again.",
+      );
+      setIsReviewConflict(true);
+    } finally {
+      setIsRefreshingReview(false);
     }
   }
 
@@ -162,6 +210,7 @@ export default function RequestInputCard() {
     setSubmissionMessage("");
     setServerErrorMessage("");
     setPersistenceErrorMessage("");
+    setIsReviewConflict(false);
     setAnalysis(null);
     setReviewItems([]);
 
@@ -456,12 +505,21 @@ export default function RequestInputCard() {
           )}
 
           {persistenceErrorMessage && (
-            <p
-              className="br-alert br-alert-error mt-4"
-              role="alert"
-            >
-              {persistenceErrorMessage}
-            </p>
+            <div className="br-alert br-alert-error mt-4">
+              <p role="alert">{persistenceErrorMessage}</p>
+              {isReviewConflict && (
+                <button
+                  type="button"
+                  className="br-btn br-btn-secondary br-btn-sm mt-3"
+                  onClick={() => void refreshReviewState()}
+                  disabled={isRefreshingReview}
+                >
+                  {isRefreshingReview
+                    ? "Refreshing..."
+                    : "Refresh latest review state"}
+                </button>
+              )}
+            </div>
           )}
 
           {analysis && (

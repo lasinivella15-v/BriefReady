@@ -20,6 +20,7 @@ const fakeCookie = "briefready_session=fake-cookie-value";
 const savedAnalysis: PersistedAnalysisResponse = {
   id: "00000000-0000-4000-8000-000000000001",
   createdAt: "2026-12-10T12:00:00.000Z",
+  reviewRevision: "a".repeat(64),
   inputText,
   extraction: {
     candidates: [

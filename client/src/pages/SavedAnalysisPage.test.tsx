@@ -45,6 +45,7 @@ const mockedGetClarificationResponses = vi.mocked(getClarificationResponses);
 const analysis: PersistedAnalysisResponse = {
   id: "00000000-0000-4000-8000-000000000001",
   createdAt: "2026-12-10T12:00:00.000Z",
+  reviewRevision: "a".repeat(64),
   inputText: "Customers can browse products and order online.",
   extraction: {
     candidates: [
@@ -362,18 +363,22 @@ describe("SavedAnalysisPage", () => {
       ),
     ).toBeTruthy();
     await screen.findByText("Review changes saved.");
-    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(analysis.id, [
-      {
-        temporaryId: "requirement-1",
-        status: "pending",
-        editedDescription: "Customers can browse and search products.",
-      },
-      {
-        temporaryId: "gap-1",
-        status: "pending",
-        editedDescription: null,
-      },
-    ]);
+    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(
+      analysis.id,
+      [
+        {
+          temporaryId: "requirement-1",
+          status: "pending",
+          editedDescription: "Customers can browse and search products.",
+        },
+        {
+          temporaryId: "gap-1",
+          status: "pending",
+          editedDescription: null,
+        },
+      ],
+      analysis.reviewRevision,
+    );
 
     fireEvent.click(
       within(requirementCard).getByRole("button", { name: "Accept" }),
@@ -387,18 +392,22 @@ describe("SavedAnalysisPage", () => {
         "aria-valuenow",
       ),
     ).toBe("1");
-    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(analysis.id, [
-      {
-        temporaryId: "requirement-1",
-        status: "accepted",
-        editedDescription: "Customers can browse and search products.",
-      },
-      {
-        temporaryId: "gap-1",
-        status: "pending",
-        editedDescription: null,
-      },
-    ]);
+    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(
+      analysis.id,
+      [
+        {
+          temporaryId: "requirement-1",
+          status: "accepted",
+          editedDescription: "Customers can browse and search products.",
+        },
+        {
+          temporaryId: "gap-1",
+          status: "pending",
+          editedDescription: null,
+        },
+      ],
+      analysis.reviewRevision,
+    );
 
     fireEvent.change(
       within(requirementCard).getByRole("textbox", {
@@ -412,19 +421,23 @@ describe("SavedAnalysisPage", () => {
     await waitFor(() => {
       expect(requirementCard.getAttribute("data-review-status")).toBe("rejected");
     });
-    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(analysis.id, [
-      {
-        temporaryId: "requirement-1",
-        status: "rejected",
-        editedDescription: "Customers can browse and search products.",
-        reviewNote: "The project owner changed their decision.",
-      },
-      {
-        temporaryId: "gap-1",
-        status: "pending",
-        editedDescription: null,
-      },
-    ]);
+    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(
+      analysis.id,
+      [
+        {
+          temporaryId: "requirement-1",
+          status: "rejected",
+          editedDescription: "Customers can browse and search products.",
+          reviewNote: "The project owner changed their decision.",
+        },
+        {
+          temporaryId: "gap-1",
+          status: "pending",
+          editedDescription: null,
+        },
+      ],
+      analysis.reviewRevision,
+    );
 
     fireEvent.click(
       within(requirementCard).getByRole("button", { name: "Accept" }),
@@ -432,19 +445,23 @@ describe("SavedAnalysisPage", () => {
     await waitFor(() => {
       expect(requirementCard.getAttribute("data-review-status")).toBe("accepted");
     });
-    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(analysis.id, [
-      {
-        temporaryId: "requirement-1",
-        status: "accepted",
-        editedDescription: "Customers can browse and search products.",
-        reviewNote: "The project owner changed their decision.",
-      },
-      {
-        temporaryId: "gap-1",
-        status: "pending",
-        editedDescription: null,
-      },
-    ]);
+    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(
+      analysis.id,
+      [
+        {
+          temporaryId: "requirement-1",
+          status: "accepted",
+          editedDescription: "Customers can browse and search products.",
+          reviewNote: "The project owner changed their decision.",
+        },
+        {
+          temporaryId: "gap-1",
+          status: "pending",
+          editedDescription: null,
+        },
+      ],
+      analysis.reviewRevision,
+    );
 
     fireEvent.click(within(gapCard).getByRole("button", { name: "Reject" }));
     await waitFor(() => {
@@ -456,19 +473,23 @@ describe("SavedAnalysisPage", () => {
         "aria-valuenow",
       ),
     ).toBe("2");
-    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(analysis.id, [
-      {
-        temporaryId: "requirement-1",
-        status: "accepted",
-        editedDescription: "Customers can browse and search products.",
-        reviewNote: "The project owner changed their decision.",
-      },
-      {
-        temporaryId: "gap-1",
-        status: "rejected",
-        editedDescription: null,
-      },
-    ]);
+    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(
+      analysis.id,
+      [
+        {
+          temporaryId: "requirement-1",
+          status: "accepted",
+          editedDescription: "Customers can browse and search products.",
+          reviewNote: "The project owner changed their decision.",
+        },
+        {
+          temporaryId: "gap-1",
+          status: "rejected",
+          editedDescription: null,
+        },
+      ],
+      analysis.reviewRevision,
+    );
   });
 
   it("shows a retryable load error", async () => {
@@ -580,6 +601,56 @@ describe("SavedAnalysisPage", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
+  it("offers a latest-state refresh after a review conflict", async () => {
+    const refreshedAnalysis = {
+      ...analysis,
+      reviewRevision: "b".repeat(64),
+      reviewItems: analysis.reviewItems.map((item) =>
+        item.temporaryId === "requirement-1"
+          ? { ...item, status: "rejected" as const }
+          : item,
+      ),
+    };
+    mockedGetAnalysisById
+      .mockResolvedValueOnce(analysis)
+      .mockResolvedValueOnce(refreshedAnalysis);
+    mockedSaveReviewItems.mockRejectedValue(
+      new AnalysisRequestError(
+        "This review changed elsewhere. Refresh the latest review state before trying again.",
+        "REVIEW_CONFLICT",
+        409,
+      ),
+    );
+
+    render(<SavedAnalysisPage analysisId={analysis.id} />);
+    await waitFor(() => {
+      expect(document.querySelector("[data-review-status]")).toBeTruthy();
+    });
+    const requirementCard = document.querySelector<HTMLElement>(
+      "[data-review-status]",
+    );
+    expect(requirementCard).toBeTruthy();
+    fireEvent.click(
+      within(requirementCard!).getByRole("button", { name: "Accept" }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "changed elsewhere",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh latest review state" }),
+    );
+
+    await waitFor(() => {
+      expect(mockedGetAnalysisById).toHaveBeenCalledTimes(2);
+      expect(
+        document
+          .querySelector("[data-review-status]")
+          ?.getAttribute("data-review-status"),
+      ).toBe("rejected");
+    });
+  });
+
   it("renders all v1 sections with evidence, review indicators, checklist states, and linked questions", async () => {
     const analysisWithOutput = createAnalysisWithOutput(createCompleteOutput());
     mockedGetAnalysisById.mockResolvedValue(analysisWithOutput);
@@ -632,18 +703,22 @@ describe("SavedAnalysisPage", () => {
     await waitFor(() => {
       expect(candidateCard.getAttribute("data-review-status")).toBe("accepted");
     });
-    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(analysis.id, [
-      {
-        temporaryId: "requirement-1",
-        status: "accepted",
-        editedDescription: null,
-      },
-      {
-        temporaryId: "gap-1",
-        status: "pending",
-        editedDescription: null,
-      },
-    ]);
+    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(
+      analysis.id,
+      [
+        {
+          temporaryId: "requirement-1",
+          status: "accepted",
+          editedDescription: null,
+        },
+        {
+          temporaryId: "gap-1",
+          status: "pending",
+          editedDescription: null,
+        },
+      ],
+      analysis.reviewRevision,
+    );
   });
 
   it("renders quality suggestions with evidence, section links, and review warnings", async () => {

@@ -1,5 +1,6 @@
 import { Router } from "express";
 import {
+  createChangePasswordController,
   createLoginController,
   createLogoutController,
   createSignupController,
@@ -22,6 +23,7 @@ export function createAuthRouter(
   );
   const requireSameOrigin = createRequireSameOrigin(allowedOrigin);
   const loginRateLimit = createLoginRateLimit();
+  const changePasswordRateLimit = createLoginRateLimit();
 
   authRouter.use((_request, response, next) => {
     response.setHeader("Cache-Control", "no-store");
@@ -42,6 +44,13 @@ export function createAuthRouter(
     "/logout",
     requireSameOrigin,
     createLogoutController(authService, secureCookies),
+  );
+  authRouter.post(
+    "/change-password",
+    requireSameOrigin,
+    requireAuthentication,
+    changePasswordRateLimit,
+    createChangePasswordController(authService, secureCookies),
   );
   authRouter.get(
     "/me",

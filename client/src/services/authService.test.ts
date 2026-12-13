@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  changePassword,
   getCurrentUser,
   login,
   logout,
@@ -117,6 +118,48 @@ describe("authService", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/auth/logout", {
       method: "POST",
       credentials: "include",
+    });
+  });
+
+  it("changes the password through the authenticated endpoint without returning credentials", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      changePassword({
+        currentPassword: "old secure password",
+        newPassword: "new secure password",
+      }),
+    ).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/auth/change-password",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        body: JSON.stringify({
+          currentPassword: "old secure password",
+          newPassword: "new secure password",
+        }),
+      }),
+    );
+  });
+
+  it("maps incorrect current-password responses to a safe message", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({ error: { code: "INVALID_CURRENT_PASSWORD" } }, 401),
+      ),
+    );
+
+    await expect(
+      changePassword({
+        currentPassword: "wrong current password",
+        newPassword: "new secure password",
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_CURRENT_PASSWORD",
+      message: "Current password is incorrect.",
     });
   });
 

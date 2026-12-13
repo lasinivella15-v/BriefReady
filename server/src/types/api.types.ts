@@ -103,6 +103,7 @@ export interface ClientPortalAnalysis {
 export interface PersistedAnalysisResponse extends AnalysisExtractionResponse {
   id: string;
   createdAt: string;
+  reviewRevision: string;
   reviewItems: PersistedReviewItem[];
 }
 

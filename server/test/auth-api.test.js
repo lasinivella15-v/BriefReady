@@ -574,6 +574,178 @@ test("logout revokes the session and clears the cookie", async (context) => {
   assert.equal(idempotentLogout.status, 204);
 });
 
+test("password changes require an authenticated same-origin request and the current password", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+
+  const signupResponse = await postJson(
+    server.baseUrl,
+    "signup",
+    credentials(),
+  );
+  const { cookie } = getCookie(signupResponse);
+  const before = server.repository.getUserByEmail("person@example.test");
+
+  const unauthenticated = await postJson(server.baseUrl, "change-password", {
+    currentPassword: credentials().password,
+    newPassword: "a different secure password",
+  });
+  assert.equal(unauthenticated.status, 401);
+
+  const crossOrigin = await postJson(
+    server.baseUrl,
+    "change-password",
+    {
+      currentPassword: credentials().password,
+      newPassword: "a different secure password",
+    },
+    { cookie, origin: "https://attacker.example" },
+  );
+  assert.equal(crossOrigin.status, 403);
+
+  const incorrectPassword = await postJson(
+    server.baseUrl,
+    "change-password",
+    {
+      currentPassword: "incorrect current password",
+      newPassword: "a different secure password",
+    },
+    { cookie },
+  );
+  const incorrectBody = await incorrectPassword.json();
+  assert.equal(incorrectPassword.status, 401);
+  assert.equal(incorrectBody.error.code, "INVALID_CURRENT_PASSWORD");
+  assert.equal(JSON.stringify(incorrectBody).includes("incorrect current password"), false);
+  assert.equal(
+    server.repository.getUserByEmail("person@example.test").passwordHash,
+    before.passwordHash,
+  );
+  assert.equal(
+    (await fetch(`${server.baseUrl}/api/v1/auth/me`, {
+      headers: { cookie },
+    })).status,
+    200,
+  );
+});
+
+test("password changes reject invalid or unsafe new passwords without updating the hash", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+
+  const signupResponse = await postJson(
+    server.baseUrl,
+    "signup",
+    credentials(),
+  );
+  const { cookie } = getCookie(signupResponse);
+  const originalHash = server.repository.getUserByEmail(
+    "person@example.test",
+  ).passwordHash;
+
+  for (const [newPassword, expectedCode] of [
+    ["short", "INVALID_PASSWORD_CHANGE"],
+    ["Password123456", "WEAK_PASSWORD"],
+  ]) {
+    const response = await postJson(
+      server.baseUrl,
+      "change-password",
+      {
+        currentPassword: credentials().password,
+        newPassword,
+      },
+      { cookie },
+    );
+    const body = await response.json();
+    assert.equal(response.status, 400);
+    assert.equal(body.error.code, expectedCode);
+    assert.equal(JSON.stringify(body).includes(newPassword), false);
+    assert.equal(
+      server.repository.getUserByEmail("person@example.test").passwordHash,
+      originalHash,
+    );
+  }
+});
+
+test("password change hashes the new password and rotates all account sessions", async (context) => {
+  const server = await startAuthServer();
+  context.after(() => server.close());
+
+  const signupResponse = await postJson(
+    server.baseUrl,
+    "signup",
+    credentials(),
+  );
+  const firstSession = getCookie(signupResponse);
+  const loginResponse = await postJson(
+    server.baseUrl,
+    "login",
+    credentials(),
+  );
+  const secondSession = getCookie(loginResponse);
+  const newPassword = "a safely updated password 2026";
+
+  const changeResponse = await postJson(
+    server.baseUrl,
+    "change-password",
+    {
+      currentPassword: credentials().password,
+      newPassword,
+    },
+    { cookie: secondSession.cookie },
+  );
+  const rotatedSession = getCookie(changeResponse);
+  const changedResponseText = await changeResponse.text();
+  const storedUser = server.repository.getUserByEmail("person@example.test");
+
+  assert.equal(changeResponse.status, 204);
+  assert.equal(changedResponseText, "");
+  assert.notEqual(rotatedSession.token, firstSession.token);
+  assert.notEqual(rotatedSession.token, secondSession.token);
+  assert.notEqual(storedUser.passwordHash, newPassword);
+  assert.equal(
+    await new TestPasswordHasher().verify(storedUser.passwordHash, newPassword),
+    true,
+  );
+  assert.equal(
+    (await fetch(`${server.baseUrl}/api/v1/auth/me`, {
+      headers: { cookie: firstSession.cookie },
+    })).status,
+    401,
+  );
+  assert.equal(
+    (await fetch(`${server.baseUrl}/api/v1/auth/me`, {
+      headers: { cookie: secondSession.cookie },
+    })).status,
+    401,
+  );
+  assert.equal(
+    (await fetch(`${server.baseUrl}/api/v1/auth/me`, {
+      headers: { cookie: rotatedSession.cookie },
+    })).status,
+    200,
+  );
+  assert.equal(
+    (
+      await postJson(
+        server.baseUrl,
+        "login",
+        credentials("person@example.test", newPassword),
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await postJson(
+        server.baseUrl,
+        "login",
+        credentials("person@example.test", credentials().password),
+      )
+    ).status,
+    401,
+  );
+});
+
 test("expired, revoked, malformed, and duplicate cookies are rejected", async (context) => {
   let now = new Date("2026-12-10T12:00:00.000Z");
   const server = await startAuthServer({ now: () => now });
@@ -758,6 +930,7 @@ test("default password hasher creates and verifies an Argon2id hash", async (con
     credentials(),
   );
   assert.equal(signupResponse.status, 201);
+  const signupSession = getCookie(signupResponse);
   const storedUser = server.repository.getUserByEmail("person@example.test");
   assert.ok(storedUser);
   assert.notEqual(storedUser.passwordHash, password);
@@ -779,6 +952,26 @@ test("default password hasher creates and verifies an Argon2id hash", async (con
     credentials("person@example.test", "not the account password"),
   );
   assert.equal(incorrectPassword.status, 401);
+
+  const newPassword = "a securely changed password 2026";
+  const changeResponse = await postJson(
+    server.baseUrl,
+    "change-password",
+    {
+      currentPassword: password,
+      newPassword,
+    },
+    { cookie: signupSession.cookie },
+  );
+  const updatedUser = server.repository.getUserByEmail("person@example.test");
+
+  assert.equal(changeResponse.status, 204);
+  assert.match(
+    updatedUser.passwordHash,
+    /^\$argon2id\$v=19\$m=65536,t=3,p=1\$/,
+  );
+  assert.equal(await argon2.verify(updatedUser.passwordHash, newPassword), true);
+  assert.equal((await changeResponse.text()).includes(newPassword), false);
 });
 
 test("legacy Argon2id hashes are upgraded on login without invalidating existing sessions", async (context) => {

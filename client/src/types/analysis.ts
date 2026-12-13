@@ -69,6 +69,7 @@ export interface PersistedReviewItem {
 export interface PersistedAnalysisResponse extends AnalysisExtractionResponse {
   id: string;
   createdAt: string;
+  reviewRevision: string;
   reviewItems: PersistedReviewItem[];
 }
 
@@ -96,4 +97,12 @@ export interface AnalysisHistoryPage {
     total: number;
     hasMore: boolean;
   };
+}
+
+export interface RecentRequirementRecord {
+  analysisId: string;
+  analysisDescription: string;
+  analysisCreatedAt: string;
+  requirement: AnalysisOutputV1["requirements"][number];
+  reviewStatus: PersistedReviewItem["status"];
 }

@@ -31,11 +31,15 @@ function authenticatedFetch() {
     if (path === "/api/v1/auth/me") {
       return jsonResponse({ user });
     }
-    if (path === "/api/v1/analyses?limit=5&offset=0") {
+    if (
+      path === "/api/v1/analyses?limit=5&offset=0" ||
+      path === "/api/v1/analyses?limit=3&offset=0"
+    ) {
+      const limit = path.includes("limit=3") ? 3 : 5;
       return jsonResponse({
         analyses: [],
         pagination: {
-          limit: 5,
+          limit,
           offset: 0,
           total: 0,
           hasMore: false,
@@ -46,6 +50,9 @@ function authenticatedFetch() {
       return jsonResponse({ analysis: null });
     }
     if (path === "/api/v1/auth/logout") {
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/api/v1/auth/change-password") {
       return new Response(null, { status: 204 });
     }
     throw new Error(`Unexpected request: ${path} ${init?.method ?? "GET"}`);
@@ -211,6 +218,7 @@ describe("frontend authentication flow", () => {
         }),
       );
     });
+    fireEvent.click(await screen.findByRole("button", { name: "Profile" }));
     expect(screen.getByText(user.email)).toBeTruthy();
   });
 
@@ -387,6 +395,12 @@ describe("frontend authentication flow", () => {
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
+    const profileButton = await screen.findByRole("button", {
+      name: "Profile",
+    });
+    expect(profileButton.textContent?.trim()).toBe("P");
+    expect(screen.queryByText(user.email)).toBeNull();
+    fireEvent.click(profileButton);
     expect(await screen.findByText(user.email)).toBeTruthy();
     expect(screen.getByRole("main").getAttribute("tabindex")).toBe("-1");
     expect(
@@ -398,7 +412,8 @@ describe("frontend authentication flow", () => {
       credentials: "include",
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /log out/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Account options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Logout" }));
     expect(await screen.findByRole("heading", { name: "Sign in to BriefReady" }))
       .toBeTruthy();
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/auth/logout", {
@@ -408,7 +423,8 @@ describe("frontend authentication flow", () => {
   });
 
   it("places account controls together in the top application header", async () => {
-    vi.stubGlobal("fetch", authenticatedFetch());
+    const fetchMock = authenticatedFetch();
+    vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
     await screen.findByRole("heading", { name: "Welcome back" });
@@ -419,21 +435,23 @@ describe("frontend authentication flow", () => {
       'button[aria-label="Profile"]',
     ) as HTMLButtonElement | null;
     expect(profileButton).toBeTruthy();
-    expect(appHeader?.textContent).toContain(user.email);
     expect(
-      appHeader?.querySelector('[aria-label="Log out"]'),
+      appHeader?.querySelector('[aria-label="Account options"]'),
     ).toBeTruthy();
+    expect(appHeader?.textContent).not.toContain(user.email);
     expect(
       appHeader?.querySelector('[aria-label="Notifications"]'),
     ).toBeTruthy();
-    expect(document.querySelectorAll('[aria-label="Log out"]')).toHaveLength(1);
+    expect(
+      document.querySelectorAll('[aria-label="Account options"]'),
+    ).toHaveLength(1);
     expect(
       document.querySelectorAll('[aria-label="Notifications"]'),
     ).toHaveLength(1);
 
     fireEvent.click(profileButton!);
     expect(profileButton?.getAttribute("aria-expanded")).toBe("true");
-    const profileDetails = screen.getByRole("region", {
+    const profileDetails = screen.getByRole("dialog", {
       name: "Profile details",
     });
     expect(profileDetails.textContent).toContain(user.email);
@@ -441,6 +459,181 @@ describe("frontend authentication flow", () => {
     fireEvent.keyDown(profileDetails, { key: "Escape" });
     expect(profileButton?.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(profileButton);
+    fireEvent.click(profileButton!);
+    fireEvent.mouseDown(document.body);
+    expect(
+      screen.queryByRole("dialog", { name: "Profile details" }),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Account options" }));
+    const accountMenu = screen.getByRole("menu", { name: "Account options" });
+    const logoutItem = screen.getByRole("menuitem", { name: "Logout" });
+    await waitFor(() => expect(document.activeElement).toBe(logoutItem));
+    fireEvent.keyDown(accountMenu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitem", { name: "Another account" }),
+    );
+    fireEvent.keyDown(accountMenu, { key: "ArrowDown" });
+    const changePassword = screen.getByRole("menuitem", {
+      name: "Change password",
+    });
+    expect(document.activeElement).toBe(changePassword);
+    fireEvent.click(changePassword);
+    const changePasswordDialog = screen.getByRole("dialog", {
+      name: "Change password",
+    });
+    expect(changePasswordDialog).toBeTruthy();
+    expect(
+      changePasswordDialog.closest(".br-password-dialog-backdrop")
+        ?.parentElement,
+    ).toBe(document.body);
+    fireEvent.keyDown(changePasswordDialog, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "Change password" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Account options" }),
+    ).toBe(document.activeElement);
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      "/api/v1/auth/logout",
+      expect.anything(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Account options" }));
+    fireEvent.keyDown(
+      screen.getByRole("menu", { name: "Account options" }),
+      { key: "Escape" },
+    );
+    expect(
+      screen.queryByRole("menu", { name: "Account options" }),
+    ).toBeNull();
+    fireEvent.mouseDown(document.body);
+    expect(
+      screen.queryByRole("menu", { name: "Account options" }),
+    ).toBeNull();
+  });
+
+  it("uses the logout flow to reach login when another account is selected", async () => {
+    const fetchMock = authenticatedFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Welcome back" });
+    fireEvent.click(screen.getByRole("button", { name: "Account options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Another account" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to BriefReady" }),
+    ).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/auth/logout", {
+      method: "POST",
+      credentials: "include",
+    });
+  });
+
+  it("submits a password change through the authenticated API", async () => {
+    const fetchMock = authenticatedFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Welcome back" });
+    fireEvent.click(screen.getByRole("button", { name: "Account options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Change password" }));
+
+    fireEvent.change(screen.getByLabelText("Current password"), {
+      target: { value: "old secure password" },
+    });
+    fireEvent.change(screen.getByLabelText("New password"), {
+      target: { value: "new secure password" },
+    });
+    fireEvent.change(screen.getByLabelText("Confirm new password"), {
+      target: { value: "new secure password" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Update password" }),
+    );
+
+    expect(
+      (await screen.findByRole("status")).textContent,
+    ).toContain("Password updated. Other active sessions have been signed out.");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/auth/change-password",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        body: JSON.stringify({
+          currentPassword: "old secure password",
+          newPassword: "new secure password",
+        }),
+      }),
+    );
+  });
+
+  it("does not submit mismatched new passwords", async () => {
+    const fetchMock = authenticatedFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    await screen.findByRole("heading", { name: "Welcome back" });
+    fireEvent.click(screen.getByRole("button", { name: "Account options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Change password" }));
+    fireEvent.change(screen.getByLabelText("Current password"), {
+      target: { value: "old secure password" },
+    });
+    fireEvent.change(screen.getByLabelText("New password"), {
+      target: { value: "new secure password" },
+    });
+    fireEvent.change(screen.getByLabelText("Confirm new password"), {
+      target: { value: "different secure password" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Update password" }),
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "The new passwords don't match.",
+    );
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      "/api/v1/auth/change-password",
+      expect.anything(),
+    );
+  });
+
+  it("routes the latest-three dashboard scope to its filtered history view", async () => {
+    setPath("/history/recent/needs-review");
+    const fetchMock = authenticatedFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Needs review in the latest three",
+      }),
+    ).toBeTruthy();
+    expect(await screen.findByText("Nothing needs review right now")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/analyses?limit=3&offset=0",
+      { credentials: "include" },
+    );
+  });
+
+  it("routes the requirements destination to its dedicated records list", async () => {
+    setPath("/history/recent/requirements");
+    const fetchMock = authenticatedFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Requirements from the latest three",
+      }),
+    ).toBeTruthy();
+    expect(await screen.findByText("No saved analyses are available yet."))
+      .toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/analyses?limit=3&offset=0",
+      { credentials: "include" },
+    );
   });
 
   it("associates collapsed theme tooltips with their controls", async () => {
@@ -694,6 +887,7 @@ describe("frontend authentication flow", () => {
     const savedAnalysis = {
       id: analysisId,
       createdAt: "2026-12-10T12:00:00.000Z",
+      reviewRevision: "a".repeat(64),
       inputText: "A saved request from the history list.",
       extraction: { candidates: [] },
       reviewItems: [],
@@ -789,12 +983,15 @@ describe("frontend authentication flow", () => {
     vi.stubGlobal("fetch", fetchMock);
     render(<App />);
 
-    expect(await screen.findByText(user.email)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /log out/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Profile" }));
+    expect(screen.getByText(user.email)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Account options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Logout" }));
     expect((await screen.findByRole("alert")).textContent).toContain(
       "BriefReady is having trouble right now. Please try again.",
     );
     expect(screen.queryByText("Database path or query details")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Profile" }));
     expect(screen.getByText(user.email)).toBeTruthy();
   });
 
@@ -931,6 +1128,7 @@ describe("frontend authentication flow", () => {
     expect(screen.queryByText("private network details")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Profile" }));
     expect(await screen.findByText(user.email)).toBeTruthy();
     expect(attempts).toBe(2);
   });

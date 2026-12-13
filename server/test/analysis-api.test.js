@@ -1097,6 +1097,7 @@ test("latest analysis restores saved review decisions without calling Gemini", a
   });
   const created = await postResponse.json();
   assert.equal(postResponse.status, 200);
+  assert.match(created.reviewRevision, /^[a-f0-9]{64}$/);
   assert.equal(generateCallCount, 1);
 
   const reviewItems = [
@@ -1118,12 +1119,16 @@ test("latest analysis restores saved review decisions without calling Gemini", a
     {
       method: "PUT",
       headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({ reviewItems }),
+      body: JSON.stringify({
+        expectedRevision: created.reviewRevision,
+        reviewItems,
+      }),
     },
   );
   const updated = await updateResponse.json();
   assert.equal(updateResponse.status, 200);
   assert.deepEqual(updated.reviewItems, reviewItems);
+  assert.notEqual(updated.reviewRevision, created.reviewRevision);
 
   const historyResponse = await fetch(
     `${server.baseUrl}/api/v1/analyses/${created.id}/review/history`,
@@ -1172,7 +1177,10 @@ test("latest analysis restores saved review decisions without calling Gemini", a
     {
       method: "PUT",
       headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({ reviewItems: reversedReviewItems }),
+      body: JSON.stringify({
+        expectedRevision: updated.reviewRevision,
+        reviewItems: reversedReviewItems,
+      }),
     },
   );
   assert.equal(reversalResponse.status, 200);
@@ -1216,7 +1224,7 @@ test("latest analysis restores saved review decisions without calling Gemini", a
   assert.equal(generateCallCount, 1);
 });
 
-test("concurrent candidate decisions append complete history events", async (context) => {
+test("stale concurrent candidate decisions conflict without overwriting the winner", async (context) => {
   const inputText = "Customers can view bakery products.";
   const server = await startTestServer(async () => ({
     candidates: [
@@ -1249,6 +1257,7 @@ test("concurrent candidate decisions append complete history events", async (con
       method: "PUT",
       headers: { "content-type": "application/json", cookie },
       body: JSON.stringify({
+        expectedRevision: created.reviewRevision,
         reviewItems: [
           {
             temporaryId: "candidate-1",
@@ -1264,7 +1273,30 @@ test("concurrent candidate decisions append complete history events", async (con
     submitDecision("accepted", "Accepted concurrently."),
     submitDecision("rejected", "Rejected concurrently."),
   ]);
-  assert.ok(responses.every((response) => response.status === 200));
+  assert.deepEqual(
+    responses.map((response) => response.status).sort(),
+    [200, 409],
+  );
+  const successfulResponse = responses.find(
+    (response) => response.status === 200,
+  );
+  const conflictResponse = responses.find(
+    (response) => response.status === 409,
+  );
+  assert.ok(successfulResponse);
+  assert.ok(conflictResponse);
+  const successfulUpdate = await successfulResponse.json();
+  const conflictBody = await conflictResponse.json();
+  assert.equal(conflictBody.error.code, "REVIEW_CONFLICT");
+  assert.match(conflictBody.error.message, /changed elsewhere/i);
+
+  const latestAnalysisResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}`,
+    { headers: { cookie } },
+  );
+  const latestAnalysis = await latestAnalysisResponse.json();
+  assert.equal(latestAnalysisResponse.status, 200);
+  assert.deepEqual(latestAnalysis.reviewItems, successfulUpdate.reviewItems);
 
   const historyResponse = await fetch(
     `${server.baseUrl}/api/v1/analyses/${created.id}/review/history`,
@@ -1272,14 +1304,13 @@ test("concurrent candidate decisions append complete history events", async (con
   );
   const history = await historyResponse.json();
   assert.equal(historyResponse.status, 200);
-  assert.equal(history.events.length, 2);
-  assert.deepEqual(
-    history.events.map((event) => event.afterStatus).sort(),
-    ["accepted", "rejected"],
+  assert.equal(history.events.length, 1);
+  assert.equal(
+    history.events[0].afterStatus,
+    successfulUpdate.reviewItems[0].status,
   );
   assert.ok(history.events.every((event) => event.actorUserId === user.id));
   assert.equal(history.events[0].beforeStatus, "pending");
-  assert.notEqual(history.events[1].beforeStatus, "pending");
 });
 
 test("review updates reject unknown candidate sets and analysis identifiers", async (context) => {
@@ -1315,6 +1346,7 @@ test("review updates reject unknown candidate sets and analysis identifiers", as
       method: "PUT",
       headers: { "content-type": "application/json", cookie },
       body: JSON.stringify({
+        expectedRevision: created.reviewRevision,
         reviewItems: [
           {
             temporaryId: "unexpected-candidate",
@@ -1329,12 +1361,33 @@ test("review updates reject unknown candidate sets and analysis identifiers", as
   assert.equal(invalidReviewResponse.status, 400);
   assert.equal(invalidReview.error.code, "INVALID_REVIEW_UPDATE");
 
+  const missingRevisionResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/review`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        reviewItems: [
+          {
+            temporaryId: "candidate-1",
+            status: "accepted",
+            editedDescription: null,
+          },
+        ],
+      }),
+    },
+  );
+  const missingRevision = await missingRevisionResponse.json();
+  assert.equal(missingRevisionResponse.status, 400);
+  assert.equal(missingRevision.error.code, "INVALID_REVIEW_UPDATE");
+
   const invalidNoteResponse = await fetch(
     `${server.baseUrl}/api/v1/analyses/${created.id}/review`,
     {
       method: "PUT",
       headers: { "content-type": "application/json", cookie },
       body: JSON.stringify({
+        expectedRevision: created.reviewRevision,
         reviewItems: [
           {
             temporaryId: "candidate-1",
@@ -1836,6 +1889,73 @@ test("analysis history returns an empty user-scoped page", async (context) => {
   });
 });
 
+test("analysis history requirement counts reflect classified requirement records", async (context) => {
+  const inputText = "Customers can view bakery products.";
+  const sourceReference = createEvidence(inputText, inputText);
+  const candidate = {
+    ...createCandidate(inputText, inputText, "candidate-1"),
+    description: inputText,
+    sourceReferenceCheck: {
+      quotation: "exact_match",
+      positions: "matches_quote",
+    },
+  };
+  const additionalCandidate = {
+    ...createCandidate(inputText, inputText, "candidate-2"),
+    description: inputText,
+    category: "Project Objective",
+    sourceReferenceCheck: {
+      quotation: "exact_match",
+      positions: "matches_quote",
+    },
+  };
+  const server = await startTestServer(async () => ({
+    candidates: [candidate, additionalCandidate],
+    analysisOutput: {
+      version: 1,
+      projectBrief: {
+        objective: null,
+        scope: null,
+        targetUsers: [],
+        keyCapabilities: [],
+        constraints: [],
+      },
+      requirements: [
+        {
+          id: "requirement-1",
+          candidateTemporaryId: "candidate-1",
+          description: inputText,
+          category: "Functional",
+          statementNature: "fact",
+          sourceReferences: [sourceReference],
+          requiresHumanReview: false,
+        },
+      ],
+      deliverables: [],
+      clarifications: [],
+    },
+  }));
+  context.after(() => server.close());
+  const { cookie } = await createUserSession(server);
+
+  const createResponse = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ inputText }),
+  });
+  assert.equal(createResponse.status, 200);
+
+  const historyResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses?limit=3&offset=0`,
+    { headers: { cookie } },
+  );
+  const history = await historyResponse.json();
+
+  assert.equal(historyResponse.status, 200);
+  assert.equal(history.analyses.length, 1);
+  assert.equal(history.analyses[0].requirementCount, 1);
+});
+
 test("analysis history is isolated, newest-first, stable, and paginated", async (context) => {
   const server = await startTestServer(async (inputText) => ({
     candidates: [
@@ -1888,6 +2008,7 @@ test("analysis history is isolated, newest-first, stable, and paginated", async 
         cookie: owner.cookie,
       },
       body: JSON.stringify({
+        expectedRevision: third.reviewRevision,
         reviewItems: [
           {
             temporaryId: "candidate-1",
@@ -1927,7 +2048,7 @@ test("analysis history is isolated, newest-first, stable, and paginated", async 
     description: "Third project needs one final review.",
     createdAt: "2026-12-01T00:00:00.000Z",
     status: "reviewed",
-    requirementCount: 1,
+    requirementCount: 0,
   });
   assert.equal(firstPage.analyses[1].status, "needs_review");
 
@@ -2201,6 +2322,7 @@ test("analysis creation, retrieval, and review updates are isolated per user", a
           cookie: other.cookie,
         },
         body: JSON.stringify({
+          expectedRevision: ownerAnalysis.reviewRevision,
           reviewItems: [{ temporaryId: "candidate-1", ...reviewItem }],
         }),
       },
@@ -2270,6 +2392,7 @@ test("authenticated users cannot access legacy analyses without an owner", async
           cookie: user.cookie,
         },
         body: JSON.stringify({
+          expectedRevision: legacy.reviewRevision,
           reviewItems: [
             {
               temporaryId: "candidate-1",
