@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const themeCss = readFileSync("src/index.css", "utf8");
+const authPage = readFileSync("src/pages/AuthPage.tsx", "utf8");
 
 function getLightThemeToken(token) {
   const lightTheme = themeCss.match(
@@ -12,6 +13,17 @@ function getLightThemeToken(token) {
   )?.[1];
   if (!value) {
     throw new Error(`Missing light-theme color token: ${token}`);
+  }
+  return value;
+}
+
+function getDarkThemeToken(token) {
+  const darkTheme = themeCss.match(/:root\s*\{([\s\S]*?)\n\}/)?.[1];
+  const value = darkTheme?.match(
+    new RegExp(`--br-${token}:\\s*(#[0-9a-f]{6});`, "i"),
+  )?.[1];
+  if (!value) {
+    throw new Error(`Missing dark-theme color token: ${token}`);
   }
   return value;
 }
@@ -75,6 +87,33 @@ describe("Bold Sunset theme palette", () => {
           4.5,
         );
       }
+    }
+  });
+
+  it("keeps the authentication tagline at WCAG AA contrast in both themes", () => {
+    expect(authPage).toContain("br-auth-page-tagline");
+    expect(themeCss).toMatch(
+      /\.br-auth-page-tagline\s*\{\s*color:\s*var\(--br-color-primary-text-strong\);\s*\}/,
+    );
+    expect(themeCss).toContain(
+      "--br-color-primary-text-strong: var(--br-palette-highlight);",
+    );
+
+    const themeColors = [
+      [
+        getDarkThemeToken("palette-highlight"),
+        getDarkThemeToken("color-primary-subtle"),
+      ],
+      [
+        getLightThemeToken("color-primary-text-strong"),
+        getLightThemeToken("color-primary-subtle"),
+      ],
+    ];
+
+    for (const [foreground, background] of themeColors) {
+      expect(contrastRatio(foreground, background)).toBeGreaterThanOrEqual(
+        4.5,
+      );
     }
   });
 });

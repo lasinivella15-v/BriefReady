@@ -114,7 +114,7 @@ export default function AuthPage({
     <section className="bg-transparent px-4 py-10 sm:px-6 sm:py-16">
       <div className="mx-auto grid min-h-[min(680px,calc(100vh-11rem))] max-w-5xl items-center gap-8 lg:grid-cols-[1fr_0.9fr] lg:gap-16">
         <div className="hidden lg:block">
-          <p className="inline-flex items-center gap-2 rounded-full border border-indigo-100 bg-indigo-50 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-700">
+          <p className="br-auth-page-tagline inline-flex items-center gap-2 rounded-full border border-indigo-100 bg-indigo-50 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide">
             <LockKeyhole size={14} aria-hidden="true" />
             A clearer start for every project
           </p>

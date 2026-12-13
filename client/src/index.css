@@ -208,13 +208,23 @@ body {
     background:
       radial-gradient(
         ellipse 54rem 34rem at 4% -8%,
-        rgb(var(--br-rgb-primary) / 0.16),
+        rgb(var(--br-rgb-primary) / 0.12),
         transparent 70%
       ),
       radial-gradient(
-        ellipse 40rem 30rem at 100% 18%,
-        rgb(var(--br-rgb-cyan) / 0.055),
+        ellipse 46rem 36rem at 98% 6%,
+        rgb(var(--br-rgb-primary-soft) / 0.1),
         transparent 72%
+      ),
+      radial-gradient(
+        ellipse 44rem 34rem at 82% 100%,
+        rgb(var(--br-rgb-highlight) / 0.06),
+        transparent 74%
+      ),
+      radial-gradient(
+        ellipse 40rem 30rem at 0% 74%,
+        rgb(var(--br-rgb-cyan) / 0.045),
+        transparent 70%
       ),
       var(--br-color-page);
   }
@@ -285,6 +295,10 @@ textarea {
     letter-spacing: 0.12em;
     line-height: 1.5;
     text-transform: uppercase;
+  }
+
+  .br-auth-page-tagline {
+    color: var(--br-color-primary-text-strong);
   }
 
   .br-card {
@@ -2092,10 +2106,15 @@ textarea {
     background:
       radial-gradient(
         ellipse 30rem 18rem at 95% 0%,
-        rgb(var(--br-rgb-cyan) / 0.12),
+        rgb(var(--br-rgb-highlight) / 0.1),
         transparent 70%
       ),
-      linear-gradient(125deg, rgb(var(--br-rgb-primary) / 0.16), transparent 56%),
+      radial-gradient(
+        ellipse 24rem 16rem at 0% 100%,
+        rgb(var(--br-rgb-primary-soft) / 0.1),
+        transparent 68%
+      ),
+      linear-gradient(125deg, rgb(var(--br-rgb-primary) / 0.12), transparent 56%),
       var(--br-color-surface);
     padding: 1.5rem;
     box-shadow: var(--br-shadow-raised);
@@ -2690,10 +2709,15 @@ textarea {
     background:
       radial-gradient(
         ellipse 24rem 16rem at 100% 0%,
-        rgb(var(--br-rgb-cyan) / 0.1),
+        rgb(var(--br-rgb-highlight) / 0.08),
         transparent 70%
       ),
-      linear-gradient(120deg, rgb(var(--br-rgb-primary) / 0.14), transparent 60%),
+      radial-gradient(
+        ellipse 22rem 14rem at 0% 100%,
+        rgb(var(--br-rgb-primary-soft) / 0.08),
+        transparent 68%
+      ),
+      linear-gradient(120deg, rgb(var(--br-rgb-primary) / 0.1), transparent 60%),
       var(--br-color-surface);
     padding: 1.5rem;
     box-shadow: var(--br-shadow-raised);
@@ -2993,10 +3017,15 @@ textarea {
     background:
       radial-gradient(
         ellipse 28rem 16rem at 100% 0%,
-        rgb(var(--br-rgb-cyan) / 0.045),
+        rgb(var(--br-rgb-highlight) / 0.045),
         transparent 72%
       ),
-      linear-gradient(135deg, rgb(var(--br-rgb-primary) / 0.055), transparent 50%),
+      radial-gradient(
+        ellipse 24rem 16rem at 0% 100%,
+        rgb(var(--br-rgb-primary-soft) / 0.045),
+        transparent 70%
+      ),
+      linear-gradient(135deg, rgb(var(--br-rgb-primary) / 0.045), transparent 50%),
       var(--br-color-surface);
   }
 
