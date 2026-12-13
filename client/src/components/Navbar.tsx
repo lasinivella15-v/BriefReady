@@ -43,6 +43,7 @@ export default function Navbar({
   const isHistory =
     pathname === "/history" || pathname.startsWith("/analyses/");
   const isSignup = pathname === "/signup";
+  const isWelcomePage = pathname === "/" || pathname === "/welcome";
   const isAuthenticated = status === "authenticated" && user !== null;
 
   function navigate(path: string) {
@@ -97,19 +98,21 @@ export default function Navbar({
       <header className="br-shell-header">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3.5 sm:px-8 sm:py-4">
           {brand}
-          <a
-            href={isSignup ? "/login" : "/signup"}
-            onClick={(event) => {
-              if (!shouldHandleClientNavigation(event)) {
-                return;
-              }
-              event.preventDefault();
-              navigate(isSignup ? "/login" : "/signup");
-            }}
-            className="br-btn br-btn-primary min-h-10 px-3"
-          >
-            {isSignup ? "Log in" : "Create account"}
-          </a>
+          {!isWelcomePage && (
+            <a
+              href={isSignup ? "/login" : "/signup"}
+              onClick={(event) => {
+                if (!shouldHandleClientNavigation(event)) {
+                  return;
+                }
+                event.preventDefault();
+                navigate(isSignup ? "/login" : "/signup");
+              }}
+              className="br-btn br-btn-primary min-h-10 px-3"
+            >
+              {isSignup ? "Log in" : "Create account"}
+            </a>
+          )}
         </div>
       </header>
     );

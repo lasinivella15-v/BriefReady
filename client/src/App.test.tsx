@@ -91,7 +91,7 @@ describe("frontend authentication flow", () => {
 
     expect(
       await screen.findByRole("heading", {
-        name: "Hey, Welcome to BriefReady!",
+        name: "Hey, Welcome to BriefReady! 👋",
       }),
     ).toBeTruthy();
     expect(
@@ -102,6 +102,10 @@ describe("frontend authentication flow", () => {
     expect(
       screen.queryByRole("heading", { name: "Sign in to BriefReady" }),
     ).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Create account" }),
+    ).toBeNull();
+    expect(screen.queryByText("Create account")).toBeNull();
 
     fireEvent.click(
       screen.getByRole("link", {
@@ -122,7 +126,7 @@ describe("frontend authentication flow", () => {
 
     expect(
       await screen.findByRole("heading", {
-        name: "Hey, Welcome to BriefReady!",
+        name: "Hey, Welcome to BriefReady! 👋",
       }),
     ).toBeTruthy();
     fireEvent.click(
@@ -137,6 +141,28 @@ describe("frontend authentication flow", () => {
       "/api/v1/analyses?limit=5&offset=0",
       { credentials: "include" },
     );
+  });
+
+  it("keeps the Create account navigation available on the sign-in page", async () => {
+    setPath("/login");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === "/api/v1/auth/me") {
+          return jsonResponse({ error: { code: "UNAUTHENTICATED" } }, 401);
+        }
+        throw new Error(`Unexpected request: ${String(input)}`);
+      }),
+    );
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("link", { name: "Create account" }));
+    expect(
+      await screen.findByRole("heading", {
+        name: "Create your BriefReady account",
+      }),
+    ).toBeTruthy();
+    expect(window.location.pathname).toBe("/signup");
   });
 
   it("shows a development-only latest-analysis inspector link and loads through the authenticated endpoint", async () => {
@@ -1067,7 +1093,7 @@ describe("frontend authentication flow", () => {
 
     expect(
       await screen.findByRole("heading", {
-        name: "Hey, Welcome to BriefReady!",
+        name: "Hey, Welcome to BriefReady! 👋",
       }),
     )
       .toBeTruthy();

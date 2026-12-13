@@ -53,7 +53,7 @@ export default function WelcomePage({
               Ideas in. Clarity out.
             </p>
             <h1 id="welcome-heading" className="br-welcome-title">
-              Hey, Welcome to BriefReady!
+              Hey, Welcome to BriefReady! 👋
             </h1>
             <p className="br-welcome-caption">
               Turn your ideas into clear requirements. Transform your project
