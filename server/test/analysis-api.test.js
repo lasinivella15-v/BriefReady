@@ -1104,11 +1104,13 @@ test("latest analysis restores saved review decisions without calling Gemini", a
       temporaryId: "candidate-1",
       status: "accepted",
       editedDescription: "Customers can browse bakery products.",
+      reviewNote: "Confirmed with the project owner.",
     },
     {
       temporaryId: "candidate-2",
       status: "rejected",
       editedDescription: null,
+      reviewNote: null,
     },
   ];
   const updateResponse = await fetch(
@@ -1134,7 +1136,10 @@ test("latest analysis restores saved review decisions without calling Gemini", a
   assert.equal(history.events[0].candidateTemporaryId, "candidate-1");
   assert.equal(history.events[0].actorUserId, user.id);
   assert.equal(history.events[0].actorEmail, user.email);
-  assert.equal(history.events[0].eventType, "status_and_description_changed");
+  assert.equal(
+    history.events[0].eventType,
+    "status_description_and_review_note_changed",
+  );
   assert.equal(history.events[0].beforeStatus, "pending");
   assert.equal(history.events[0].afterStatus, "accepted");
   assert.equal(
@@ -1148,6 +1153,53 @@ test("latest analysis restores saved review decisions without calling Gemini", a
   assert.equal(history.events[1].candidateTemporaryId, "candidate-2");
   assert.equal(history.events[1].eventType, "status_changed");
 
+  const reversedReviewItems = [
+    {
+      temporaryId: "candidate-1",
+      status: "rejected",
+      editedDescription: "Customers can browse bakery products.",
+      reviewNote: "The project owner changed their decision.",
+    },
+    {
+      temporaryId: "candidate-2",
+      status: "accepted",
+      editedDescription: null,
+      reviewNote: null,
+    },
+  ];
+  const reversalResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/review`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ reviewItems: reversedReviewItems }),
+    },
+  );
+  assert.equal(reversalResponse.status, 200);
+  assert.deepEqual(
+    (await reversalResponse.json()).reviewItems,
+    reversedReviewItems,
+  );
+
+  const reversedHistoryResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/review/history`,
+    { headers: { cookie } },
+  );
+  const reversedHistory = await reversedHistoryResponse.json();
+  assert.equal(reversedHistoryResponse.status, 200);
+  assert.equal(reversedHistory.events.length, 4);
+  assert.equal(reversedHistory.events[2].beforeStatus, "accepted");
+  assert.equal(reversedHistory.events[2].afterStatus, "rejected");
+  assert.equal(reversedHistory.events[2].actorUserId, user.id);
+  assert.equal(reversedHistory.events[2].beforeReviewNote, "Confirmed with the project owner.");
+  assert.equal(
+    reversedHistory.events[2].afterReviewNote,
+    "The project owner changed their decision.",
+  );
+  assert.equal(reversedHistory.events[3].beforeStatus, "rejected");
+  assert.equal(reversedHistory.events[3].afterStatus, "accepted");
+  assert.equal(reversedHistory.events[3].actorUserId, user.id);
+
   const latestResponse = await fetch(
     `${server.baseUrl}/api/v1/analyses/latest`,
     { headers: { cookie } },
@@ -1156,12 +1208,78 @@ test("latest analysis restores saved review decisions without calling Gemini", a
   assert.equal(latestResponse.status, 200);
   assert.equal(latest.analysis.id, created.id);
   assert.equal(latest.analysis.inputText, inputText);
-  assert.deepEqual(latest.analysis.reviewItems, reviewItems);
+  assert.deepEqual(latest.analysis.reviewItems, reversedReviewItems);
   assert.equal(
     latest.analysis.extraction.candidates[0].description,
     "Customers can view bakery products.",
   );
   assert.equal(generateCallCount, 1);
+});
+
+test("concurrent candidate decisions append complete history events", async (context) => {
+  const inputText = "Customers can view bakery products.";
+  const server = await startTestServer(async () => ({
+    candidates: [
+      {
+        ...createCandidate(
+          inputText,
+          "Customers can view bakery products",
+          "candidate-1",
+        ),
+        sourceReferenceCheck: {
+          quotation: "exact_match",
+          positions: "matches_quote",
+        },
+      },
+    ],
+  }));
+  context.after(() => server.close());
+  const { cookie, user } = await createUserSession(server);
+
+  const createResponse = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ inputText }),
+  });
+  const created = await createResponse.json();
+  assert.equal(createResponse.status, 200);
+
+  const submitDecision = (status, reviewNote) =>
+    fetch(`${server.baseUrl}/api/v1/analyses/${created.id}/review`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        reviewItems: [
+          {
+            temporaryId: "candidate-1",
+            status,
+            editedDescription: null,
+            reviewNote,
+          },
+        ],
+      }),
+    });
+
+  const responses = await Promise.all([
+    submitDecision("accepted", "Accepted concurrently."),
+    submitDecision("rejected", "Rejected concurrently."),
+  ]);
+  assert.ok(responses.every((response) => response.status === 200));
+
+  const historyResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/review/history`,
+    { headers: { cookie } },
+  );
+  const history = await historyResponse.json();
+  assert.equal(historyResponse.status, 200);
+  assert.equal(history.events.length, 2);
+  assert.deepEqual(
+    history.events.map((event) => event.afterStatus).sort(),
+    ["accepted", "rejected"],
+  );
+  assert.ok(history.events.every((event) => event.actorUserId === user.id));
+  assert.equal(history.events[0].beforeStatus, "pending");
+  assert.notEqual(history.events[1].beforeStatus, "pending");
 });
 
 test("review updates reject unknown candidate sets and analysis identifiers", async (context) => {
@@ -1210,6 +1328,25 @@ test("review updates reject unknown candidate sets and analysis identifiers", as
   const invalidReview = await invalidReviewResponse.json();
   assert.equal(invalidReviewResponse.status, 400);
   assert.equal(invalidReview.error.code, "INVALID_REVIEW_UPDATE");
+
+  const invalidNoteResponse = await fetch(
+    `${server.baseUrl}/api/v1/analyses/${created.id}/review`,
+    {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        reviewItems: [
+          {
+            temporaryId: "candidate-1",
+            status: "accepted",
+            editedDescription: null,
+            reviewNote: "x".repeat(2001),
+          },
+        ],
+      }),
+    },
+  );
+  assert.equal(invalidNoteResponse.status, 400);
 
   const invalidIdResponse = await fetch(
     `${server.baseUrl}/api/v1/analyses/not-a-uuid/review`,
@@ -1356,6 +1493,11 @@ test("notification APIs paginate, count, update, and isolate notifications by ow
       "/api/v1/notifications/00000000-0000-4000-8000-000000000001/read",
       { method: "PATCH" },
     ],
+    [
+      "/api/v1/notifications/00000000-0000-4000-8000-000000000001",
+      { method: "DELETE" },
+    ],
+    ["/api/v1/notifications/clear-all", { method: "DELETE" }],
   ]) {
     const response = await fetch(`${server.baseUrl}${path}`, init);
     assert.equal(response.status, 401);
@@ -1419,6 +1561,12 @@ test("notification APIs paginate, count, update, and isolate notifications by ow
   );
   assert.equal(invalidIdResponse.status, 400);
 
+  const invalidDeleteIdResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications/not-a-uuid`,
+    { method: "DELETE", headers: { cookie: owner.cookie } },
+  );
+  assert.equal(invalidDeleteIdResponse.status, 400);
+
   const markReadResponse = await fetch(
     `${server.baseUrl}/api/v1/notifications/${notificationId}/read`,
     { method: "PATCH", headers: { cookie: owner.cookie } },
@@ -1428,6 +1576,22 @@ test("notification APIs paginate, count, update, and isolate notifications by ow
   assert.equal(markedRead.notification.id, notificationId);
   assert.ok(markedRead.notification.readAt);
   assert.equal(markedRead.unreadCount, 2);
+
+  const otherDeleteResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications/${notificationId}`,
+    { method: "DELETE", headers: { cookie: other.cookie } },
+  );
+  assert.equal(otherDeleteResponse.status, 404);
+
+  const deleteResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications/${notificationId}`,
+    { method: "DELETE", headers: { cookie: owner.cookie } },
+  );
+  assert.equal(deleteResponse.status, 200);
+  assert.deepEqual(await deleteResponse.json(), {
+    deletedCount: 1,
+    unreadCount: 2,
+  });
 
   const markAllResponse = await fetch(
     `${server.baseUrl}/api/v1/notifications/read-all`,
@@ -1439,13 +1603,34 @@ test("notification APIs paginate, count, update, and isolate notifications by ow
     unreadCount: 0,
   });
 
+  const otherClearResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications/clear-all`,
+    { method: "DELETE", headers: { cookie: other.cookie } },
+  );
+  assert.equal(otherClearResponse.status, 200);
+  assert.deepEqual(await otherClearResponse.json(), {
+    deletedCount: 0,
+    unreadCount: 0,
+  });
+
+  const clearAllResponse = await fetch(
+    `${server.baseUrl}/api/v1/notifications/clear-all`,
+    { method: "DELETE", headers: { cookie: owner.cookie } },
+  );
+  assert.equal(clearAllResponse.status, 200);
+  assert.deepEqual(await clearAllResponse.json(), {
+    deletedCount: 2,
+    unreadCount: 0,
+  });
+
   const refreshedResponse = await fetch(
     `${server.baseUrl}/api/v1/notifications?limit=10&offset=0`,
     { headers: { cookie: owner.cookie } },
   );
   const refreshed = await refreshedResponse.json();
   assert.equal(refreshed.unreadCount, 0);
-  assert.ok(refreshed.notifications.every((notification) => notification.readAt));
+  assert.deepEqual(refreshed.notifications, []);
+  assert.equal(refreshed.pagination.total, 0);
 });
 
 test("deliverable checklist updates are independent and restricted to the analysis owner", async (context) => {

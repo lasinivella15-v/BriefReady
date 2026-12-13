@@ -96,6 +96,7 @@ test("migrates a legacy analysis database without changing or claiming its rows"
         temporaryId: "candidate-1",
         status: "accepted",
         editedDescription: "Customers can browse bakery products.",
+        reviewNote: null,
       },
     ]);
 
@@ -140,7 +141,7 @@ test("migrates a legacy analysis database without changing or claiming its rows"
 
     assert.ok(columns.includes("user_id"));
     assert.equal(row.user_id, null);
-    assert.deepEqual(migrations, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(migrations, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     assert.equal(checklistCount, 0);
     assert.equal(reviewCount, 1);
     assert.equal(reviewEventCount, 0);
@@ -171,6 +172,19 @@ test("fresh schema enforces foreign keys, unique emails, and nullable legacy own
       )
       .get();
     assert.ok(notificationTable);
+    const reviewItemColumns = database
+      .prepare("PRAGMA table_info(analysis_review_items)")
+      .all();
+    assert.ok(reviewItemColumns.some((column) => column.name === "review_note"));
+    const reviewEventColumns = database
+      .prepare("PRAGMA table_info(analysis_review_events)")
+      .all();
+    assert.ok(
+      reviewEventColumns.some((column) => column.name === "before_review_note"),
+    );
+    assert.ok(
+      reviewEventColumns.some((column) => column.name === "after_review_note"),
+    );
 
     const columns = database
       .prepare("PRAGMA table_info(analyses)")
@@ -273,7 +287,7 @@ test("fresh schema enforces foreign keys, unique emails, and nullable legacy own
     assert.equal(
       database.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get()
         .count,
-      11,
+      12,
     );
   } finally {
     database.close();
@@ -525,7 +539,7 @@ test("migration 11 adds rate-limit storage without changing existing records", (
       .get().count;
     database.close();
 
-    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     assert.equal(analysis.id, "preserved-rate-limit-analysis");
     assert.equal(analysis.user_id, "rate-limit-user");
     assert.equal(review.status, "accepted");
@@ -814,7 +828,30 @@ test("migration 9 rolls back all schema changes when migration recording fails",
       DROP TABLE analysis_idempotency_claims;
       DROP TABLE analysis_rate_limit_counters;
       DROP TABLE analysis_idempotency_records;
+      ALTER TABLE analysis_review_items DROP COLUMN review_note;
+      DROP TABLE analysis_review_events;
+      CREATE TABLE analysis_review_events (
+        id TEXT PRIMARY KEY NOT NULL,
+        analysis_id TEXT NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+        candidate_temporary_id TEXT NOT NULL
+          CHECK (length(candidate_temporary_id) BETWEEN 1 AND 64),
+        actor_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        occurred_at TEXT NOT NULL CHECK (julianday(occurred_at) IS NOT NULL),
+        event_type TEXT NOT NULL
+          CHECK (event_type IN (
+            'status_changed',
+            'description_edited',
+            'status_and_description_changed'
+          )),
+        before_status TEXT NOT NULL
+          CHECK (before_status IN ('pending', 'accepted', 'rejected')),
+        after_status TEXT NOT NULL
+          CHECK (after_status IN ('pending', 'accepted', 'rejected')),
+        before_description TEXT,
+        after_description TEXT
+      );
       DELETE FROM schema_migrations WHERE version = 11;
+      DELETE FROM schema_migrations WHERE version = 12;
       DELETE FROM schema_migrations WHERE version = 9;
       DELETE FROM schema_migrations WHERE version = 10;
       CREATE TRIGGER fail_risk_review_migration_record
@@ -934,7 +971,7 @@ test("migration 8 adds persistent reset rate limits without changing version 7 u
       .get().count;
     upgradedDatabase.close();
 
-    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     assert.equal(preservedRows.users.length, 1);
     assert.equal(preservedRows.sessions.length, 1);
     assert.equal(preservedRows.analyses[0].id, "preserved-analysis");

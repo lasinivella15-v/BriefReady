@@ -125,3 +125,64 @@ export function createMarkAllNotificationsReadController(
     }
   };
 }
+
+export function createDeleteNotificationController(
+  analysisRepository: AnalysisRepository,
+): RequestHandler {
+  return (request, response, next) => {
+    try {
+      const userId = requireUserId(request);
+      const parsedId = notificationIdSchema.safeParse(
+        request.params.notificationId,
+      );
+      if (!parsedId.success) {
+        next(
+          new ApiError(
+            400,
+            "INVALID_NOTIFICATION_ID",
+            "Notification identifier is invalid.",
+          ),
+        );
+        return;
+      }
+
+      const deletedCount = analysisRepository.deleteNotificationForUser(
+        parsedId.data,
+        userId,
+      );
+      if (deletedCount === 0) {
+        next(
+          new ApiError(
+            404,
+            "NOTIFICATION_NOT_FOUND",
+            "The requested notification could not be found.",
+          ),
+        );
+        return;
+      }
+
+      response.status(200).json({
+        deletedCount,
+        unreadCount:
+          analysisRepository.getUnreadNotificationCountForUser(userId),
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
+export function createClearNotificationsController(
+  analysisRepository: AnalysisRepository,
+): RequestHandler {
+  return (request, response, next) => {
+    try {
+      const userId = requireUserId(request);
+      const deletedCount =
+        analysisRepository.deleteAllNotificationsForUser(userId);
+      response.status(200).json({ deletedCount, unreadCount: 0 });
+    } catch (error) {
+      next(error);
+    }
+  };
+}

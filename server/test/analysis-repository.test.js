@@ -146,6 +146,8 @@ test("analysis and review data survive reopening the SQLite database", () => {
         temporaryId: "candidate-1",
         status: "accepted",
         editedDescription: "Customers can browse bakery products.",
+        reviewNote: null,
+        reviewNote: null,
       },
     ]);
     repository.close();
@@ -165,6 +167,7 @@ test("analysis and review data survive reopening the SQLite database", () => {
         temporaryId: "candidate-1",
         status: "accepted",
         editedDescription: "Customers can browse bakery products.",
+        reviewNote: null,
       },
     ]);
   } finally {
@@ -333,6 +336,8 @@ test("versioned analysis output roundtrips without changing candidate review sta
         temporaryId: "candidate-stable-1",
         status: "accepted",
         editedDescription: "Customers can browse bakery products.",
+        reviewNote: null,
+        reviewNote: null,
       },
     ]);
     repository.close();
@@ -356,6 +361,7 @@ test("versioned analysis output roundtrips without changing candidate review sta
         temporaryId: "candidate-stable-1",
         status: "accepted",
         editedDescription: "Customers can browse bakery products.",
+        reviewNote: null,
       },
     ]);
   } finally {

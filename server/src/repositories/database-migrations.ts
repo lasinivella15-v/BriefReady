@@ -473,6 +473,79 @@ const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 12,
+    name: "add-candidate-review-notes",
+    up(database) {
+      database.exec(`
+        ALTER TABLE analysis_review_items
+        ADD COLUMN review_note TEXT
+          CHECK (
+            review_note IS NULL
+            OR (
+              length(review_note) <= 2000
+              AND length(trim(review_note)) > 0
+            )
+          );
+
+        CREATE TABLE analysis_review_events_v12 (
+          id TEXT PRIMARY KEY NOT NULL,
+          analysis_id TEXT NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+          candidate_temporary_id TEXT NOT NULL
+            CHECK (length(candidate_temporary_id) BETWEEN 1 AND 64),
+          actor_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+          occurred_at TEXT NOT NULL CHECK (julianday(occurred_at) IS NOT NULL),
+          event_type TEXT NOT NULL
+            CHECK (event_type IN (
+              'status_changed',
+              'description_edited',
+              'review_note_updated',
+              'status_and_description_changed',
+              'status_and_review_note_changed',
+              'description_and_review_note_changed',
+              'status_description_and_review_note_changed'
+            )),
+          before_status TEXT NOT NULL
+            CHECK (before_status IN ('pending', 'accepted', 'rejected')),
+          after_status TEXT NOT NULL
+            CHECK (after_status IN ('pending', 'accepted', 'rejected')),
+          before_description TEXT,
+          after_description TEXT,
+          before_review_note TEXT
+            CHECK (
+              before_review_note IS NULL
+              OR (
+                length(before_review_note) <= 2000
+                AND length(trim(before_review_note)) > 0
+              )
+            ),
+          after_review_note TEXT
+            CHECK (
+              after_review_note IS NULL
+              OR (
+                length(after_review_note) <= 2000
+                AND length(trim(after_review_note)) > 0
+              )
+            )
+        );
+
+        INSERT INTO analysis_review_events_v12
+          (id, analysis_id, candidate_temporary_id, actor_user_id, occurred_at,
+           event_type, before_status, after_status, before_description,
+           after_description, before_review_note, after_review_note)
+        SELECT id, analysis_id, candidate_temporary_id, actor_user_id, occurred_at,
+               event_type, before_status, after_status, before_description,
+               after_description, NULL, NULL
+        FROM analysis_review_events;
+
+        DROP TABLE analysis_review_events;
+        ALTER TABLE analysis_review_events_v12 RENAME TO analysis_review_events;
+        CREATE INDEX analysis_review_events_analysis_candidate_idx
+          ON analysis_review_events
+             (analysis_id, candidate_temporary_id, occurred_at);
+      `);
+    },
+  },
 ];
 
 export function migrateDatabase(database: DatabaseSync): void {

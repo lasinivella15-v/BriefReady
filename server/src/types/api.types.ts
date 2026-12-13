@@ -21,12 +21,17 @@ export interface PersistedReviewItem {
   temporaryId: string;
   status: CandidateReviewStatus;
   editedDescription: string | null;
+  reviewNote: string | null;
 }
 
 export type ReviewEventType =
   | "status_changed"
   | "description_edited"
-  | "status_and_description_changed";
+  | "review_note_updated"
+  | "status_and_description_changed"
+  | "status_and_review_note_changed"
+  | "description_and_review_note_changed"
+  | "status_description_and_review_note_changed";
 
 export interface ReviewHistoryEvent {
   id: string;
@@ -39,6 +44,8 @@ export interface ReviewHistoryEvent {
   afterStatus: CandidateReviewStatus;
   beforeDescription: string | null;
   afterDescription: string | null;
+  beforeReviewNote: string | null;
+  afterReviewNote: string | null;
 }
 
 export interface ReviewHistoryResponse {

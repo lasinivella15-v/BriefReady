@@ -13,14 +13,28 @@ const firstNotification = {
   createdAt: "2026-12-10T12:00:00.000Z",
 };
 
-function page(unreadCount = 1) {
+const secondNotification = {
+  id: "00000000-0000-4000-8000-000000000002",
+  type: "analysis_completed",
+  title: "Second analysis complete",
+  message: "A second project request is ready to review.",
+  analysisId: "00000000-0000-4000-8000-000000000003",
+  responseId: null,
+  readAt: null,
+  createdAt: "2026-12-10T12:00:01.000Z",
+};
+
+function page(
+  unreadCount = 1,
+  notifications = [firstNotification],
+) {
   return {
-    notifications: [firstNotification],
+    notifications,
     unreadCount,
     pagination: {
       limit: 10,
       offset: 0,
-      total: 1,
+      total: notifications.length,
       hasMore: false,
     },
   };
@@ -36,6 +50,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("NotificationBell", () => {
@@ -131,5 +146,135 @@ describe("NotificationBell", () => {
     render(<NotificationBell />);
     fireEvent.click(await screen.findByRole("button", { name: "Notifications" }));
     expect(await screen.findByText("You're all caught up.")).toBeTruthy();
+  });
+
+  it("deletes an individual notification and updates the unread count", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(page()))
+      .mockResolvedValueOnce(
+        jsonResponse({ deletedCount: 1, unreadCount: 0 }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    render(<NotificationBell />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Notifications, 1 unread" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Delete notification: Analysis complete",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Analysis complete")).toBeNull();
+    });
+    expect(
+      screen.getByRole("button", { name: "Notifications" }),
+    ).toBeTruthy();
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      `/api/v1/notifications/${firstNotification.id}`,
+      { method: "DELETE", credentials: "include" },
+    );
+  });
+
+  it("restores an individual notification when deletion fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(page()))
+        .mockResolvedValueOnce(jsonResponse({ error: "failed" }, 503)),
+    );
+    render(<NotificationBell />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Notifications, 1 unread" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Delete notification: Analysis complete",
+      }),
+    );
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText("Analysis complete")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Notifications, 1 unread" }),
+    ).toBeTruthy();
+  });
+
+  it("requires confirmation and clears all notifications", async () => {
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(page(2, [firstNotification, secondNotification])),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ deletedCount: 2, unreadCount: 0 }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    render(<NotificationBell />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Notifications, 2 unread" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Clear all notifications" }),
+    );
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Clear all notifications" }),
+    );
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    await waitFor(() => {
+      expect(screen.queryByText("Analysis complete")).toBeNull();
+      expect(screen.queryByText("Second analysis complete")).toBeNull();
+    });
+    expect(await screen.findByText("You're all caught up.")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Notifications" }),
+    ).toBeTruthy();
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/notifications/clear-all",
+      { method: "DELETE", credentials: "include" },
+    );
+  });
+
+  it("restores notifications when clearing all fails", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          jsonResponse(page(2, [firstNotification, secondNotification])),
+        )
+        .mockResolvedValueOnce(jsonResponse({ error: "failed" }, 503)),
+    );
+    render(<NotificationBell />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Notifications, 2 unread" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Clear all notifications" }),
+    );
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText("Analysis complete")).toBeTruthy();
+    expect(screen.getByText("Second analysis complete")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Notifications, 2 unread" }),
+    ).toBeTruthy();
   });
 });

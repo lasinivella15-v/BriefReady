@@ -327,6 +327,9 @@ function formatDecisionHistory(
         event.beforeDescription !== event.afterDescription
           ? `Before description: ${event.beforeDescription ?? "Not set"}\nAfter description: ${event.afterDescription ?? "Not set"}`
           : `Description: ${event.afterDescription ?? "Not set"}`,
+        event.beforeReviewNote !== event.afterReviewNote
+          ? `Before review note: ${event.beforeReviewNote ?? "Not set"}\nAfter review note: ${event.afterReviewNote ?? "Not set"}`
+          : `Review note: ${event.afterReviewNote ?? "Not set"}`,
       ].join("\n"),
     ),
   ].join("\n\n");

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, CircleDot, Pencil, Save, X } from "lucide-react";
 import type { CheckedRequirementCandidate } from "../types/analysis";
 import type {
@@ -17,6 +17,7 @@ interface RequirementReviewProps {
   onStatusChange: (
     temporaryId: string,
     status: Exclude<CandidateReviewStatus, "pending">,
+    reviewNote: string | null,
   ) => void;
   onCandidateUpdate: (candidate: CheckedRequirementCandidate) => void;
 }
@@ -61,13 +62,22 @@ function formatReviewTimestamp(value: string): string {
 }
 
 function formatEventLabel(event: ReviewHistoryEvent): string {
-  if (event.eventType === "status_changed") {
-    return `Status changed: ${event.beforeStatus} → ${event.afterStatus}`;
+  switch (event.eventType) {
+    case "status_changed":
+      return `Status changed: ${event.beforeStatus} → ${event.afterStatus}`;
+    case "description_edited":
+      return "Description edited";
+    case "review_note_updated":
+      return "Review note updated";
+    case "status_and_description_changed":
+      return `Status changed: ${event.beforeStatus} → ${event.afterStatus}; description edited`;
+    case "status_and_review_note_changed":
+      return `Status changed: ${event.beforeStatus} → ${event.afterStatus}; review note updated`;
+    case "description_and_review_note_changed":
+      return "Description and review note updated";
+    case "status_description_and_review_note_changed":
+      return `Status changed: ${event.beforeStatus} → ${event.afterStatus}; description and review note updated`;
   }
-  if (event.eventType === "description_edited") {
-    return "Description edited";
-  }
-  return `Status changed: ${event.beforeStatus} → ${event.afterStatus}; description edited`;
 }
 
 interface CandidateListProps {
@@ -97,6 +107,20 @@ function CandidateList({
     null,
   );
   const [draftDescription, setDraftDescription] = useState("");
+  const [reviewNoteDrafts, setReviewNoteDrafts] = useState<
+    Record<string, string>
+  >({});
+
+  useEffect(() => {
+    setReviewNoteDrafts(
+      Object.fromEntries(
+        items.map((item) => [
+          item.candidate.temporaryId,
+          item.reviewNote ?? "",
+        ]),
+      ),
+    );
+  }, [items]);
 
   function startEditing(candidate: CheckedRequirementCandidate) {
     setEditingTemporaryId(candidate.temporaryId);
@@ -127,7 +151,7 @@ function CandidateList({
         </span>
       </div>
       <ol className="br-review-list">
-        {items.map(({ candidate, status }, index) => {
+        {items.map(({ candidate, status, reviewNote }, index) => {
           const isEditing = editingTemporaryId === candidate.temporaryId;
           const statusStyle = statusPresentation[status];
           const originalCandidate = originalCandidates.find(
@@ -142,6 +166,11 @@ function CandidateList({
             .toLowerCase()
             .replace(/\s+/g, "-")}-candidate-description-${index}`;
           const descriptionCountId = `${descriptionInputId}-count`;
+          const reviewNoteInputId = `${title
+            .toLowerCase()
+            .replace(/\s+/g, "-")}-review-note-${index}`;
+          const reviewNoteDraft =
+            reviewNoteDrafts[candidate.temporaryId] ?? reviewNote ?? "";
 
           return (
             <li
@@ -283,18 +312,47 @@ function CandidateList({
                             {event.afterDescription ?? "Not set"}
                           </p>
                         )}
+                        {event.beforeReviewNote !== event.afterReviewNote && (
+                          <p className="mt-1 text-slate-600">
+                            <strong>Review note:</strong>{" "}
+                            {event.afterReviewNote ?? "Removed"}
+                          </p>
+                        )}
                       </li>
                     ))}
                   </ol>
                 )}
               </div>
 
-              {status === "pending" && (
-                <div
-                  className="br-review-actions mt-4 border-t border-slate-200 pt-3"
-                  role="group"
-                  aria-label={`Actions for: ${candidate.description}`}
+              <div className="mt-3">
+                <label
+                  htmlFor={reviewNoteInputId}
+                  className="br-field-label text-xs"
                 >
+                  Review note (optional)
+                </label>
+                <textarea
+                  id={reviewNoteInputId}
+                  value={reviewNoteDraft}
+                  maxLength={2000}
+                  rows={2}
+                  disabled={disabled}
+                  onChange={(event) => {
+                    const note = event.currentTarget.value;
+                    setReviewNoteDrafts((current) => ({
+                      ...current,
+                      [candidate.temporaryId]: note,
+                    }));
+                  }}
+                  className="br-input br-textarea mt-1 px-3 py-2 text-sm leading-5"
+                />
+              </div>
+
+              <div
+                className="br-review-actions mt-4 border-t border-slate-200 pt-3"
+                role="group"
+                aria-label={`Actions for: ${candidate.description}`}
+              >
                   {isEditing ? (
                     <>
                       <button
@@ -320,7 +378,13 @@ function CandidateList({
                     <>
                       <button
                         type="button"
-                        onClick={() => onStatusChange(candidate.temporaryId, "accepted")}
+                        onClick={() =>
+                          onStatusChange(
+                            candidate.temporaryId,
+                            "accepted",
+                            reviewNoteDraft.trim() || null,
+                          )
+                        }
                         disabled={disabled}
                         className="br-btn br-btn-success br-btn-sm"
                       >
@@ -329,26 +393,33 @@ function CandidateList({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onStatusChange(candidate.temporaryId, "rejected")}
+                        onClick={() =>
+                          onStatusChange(
+                            candidate.temporaryId,
+                            "rejected",
+                            reviewNoteDraft.trim() || null,
+                          )
+                        }
                         disabled={disabled}
                         className="br-btn br-btn-danger br-btn-sm"
                       >
                         <X size={15} aria-hidden="true" />
                         Reject
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => startEditing(candidate)}
-                        disabled={disabled}
-                        className="br-btn br-btn-secondary br-btn-sm"
-                      >
-                        <Pencil size={15} aria-hidden="true" />
-                        Edit
-                      </button>
+                      {status === "pending" && (
+                        <button
+                          type="button"
+                          onClick={() => startEditing(candidate)}
+                          disabled={disabled}
+                          className="br-btn br-btn-secondary br-btn-sm"
+                        >
+                          <Pencil size={15} aria-hidden="true" />
+                          Edit
+                        </button>
+                      )}
                     </>
                   )}
-                </div>
-              )}
+              </div>
             </li>
           );
         })}

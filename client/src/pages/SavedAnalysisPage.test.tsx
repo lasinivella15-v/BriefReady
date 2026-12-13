@@ -400,6 +400,52 @@ describe("SavedAnalysisPage", () => {
       },
     ]);
 
+    fireEvent.change(
+      within(requirementCard).getByRole("textbox", {
+        name: "Review note (optional)",
+      }),
+      { target: { value: "The project owner changed their decision." } },
+    );
+    fireEvent.click(
+      within(requirementCard).getByRole("button", { name: "Reject" }),
+    );
+    await waitFor(() => {
+      expect(requirementCard.getAttribute("data-review-status")).toBe("rejected");
+    });
+    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(analysis.id, [
+      {
+        temporaryId: "requirement-1",
+        status: "rejected",
+        editedDescription: "Customers can browse and search products.",
+        reviewNote: "The project owner changed their decision.",
+      },
+      {
+        temporaryId: "gap-1",
+        status: "pending",
+        editedDescription: null,
+      },
+    ]);
+
+    fireEvent.click(
+      within(requirementCard).getByRole("button", { name: "Accept" }),
+    );
+    await waitFor(() => {
+      expect(requirementCard.getAttribute("data-review-status")).toBe("accepted");
+    });
+    expect(mockedSaveReviewItems).toHaveBeenLastCalledWith(analysis.id, [
+      {
+        temporaryId: "requirement-1",
+        status: "accepted",
+        editedDescription: "Customers can browse and search products.",
+        reviewNote: "The project owner changed their decision.",
+      },
+      {
+        temporaryId: "gap-1",
+        status: "pending",
+        editedDescription: null,
+      },
+    ]);
+
     fireEvent.click(within(gapCard).getByRole("button", { name: "Reject" }));
     await waitFor(() => {
       expect(gapCard.getAttribute("data-review-status")).toBe("rejected");
@@ -415,6 +461,7 @@ describe("SavedAnalysisPage", () => {
         temporaryId: "requirement-1",
         status: "accepted",
         editedDescription: "Customers can browse and search products.",
+        reviewNote: "The project owner changed their decision.",
       },
       {
         temporaryId: "gap-1",
@@ -439,6 +486,57 @@ describe("SavedAnalysisPage", () => {
       (await screen.findAllByText("Customers can browse products.")).length,
     ).toBeGreaterThan(0);
     expect(mockedGetAnalysisById).toHaveBeenCalledTimes(2);
+  });
+
+  it("restores the previous decision when reversing a status fails", async () => {
+    const acceptedAnalysis = {
+      ...analysis,
+      reviewItems: [
+        {
+          temporaryId: "requirement-1",
+          status: "accepted" as const,
+          editedDescription: null,
+          reviewNote: "Confirmed.",
+        },
+        {
+          temporaryId: "gap-1",
+          status: "pending" as const,
+          editedDescription: null,
+        },
+      ],
+    };
+    mockedGetAnalysisById.mockResolvedValue(acceptedAnalysis);
+    mockedSaveReviewItems.mockRejectedValue(
+      new AnalysisRequestError(
+        "Your review changes couldn't be saved. Please try again.",
+        "API_ERROR",
+        500,
+      ),
+    );
+    render(<SavedAnalysisPage analysisId={analysis.id} />);
+
+    const requirementCard = await screen
+      .findAllByText("Customers can browse products.")
+      .then((elements) =>
+        elements
+          .map((element) => element.closest("li"))
+          .find((element) => element?.hasAttribute("data-review-status")),
+      );
+    if (!requirementCard) {
+      throw new Error("Requirement review card was not rendered.");
+    }
+    expect(requirementCard.getAttribute("data-review-status")).toBe("accepted");
+
+    fireEvent.click(
+      within(requirementCard).getByRole("button", { name: "Reject" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Your review changes couldn't be saved. Please try again.",
+      ),
+    ).toBeTruthy();
+    expect(requirementCard.getAttribute("data-review-status")).toBe("accepted");
   });
 
   it("shows not found when the owner-scoped API hides another user's analysis", async () => {

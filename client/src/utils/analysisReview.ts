@@ -24,6 +24,7 @@ export function restoreReviewItems(
         description: savedReview.editedDescription ?? candidate.description,
       },
       status: savedReview.status,
+      reviewNote: savedReview.reviewNote ?? null,
     };
   });
 }
@@ -39,12 +40,18 @@ export function toPersistedReviewItems(
     ]),
   );
 
-  return items.map(({ candidate, status }) => ({
-    temporaryId: candidate.temporaryId,
-    status,
-    editedDescription:
-      candidate.description === originalDescriptions.get(candidate.temporaryId)
-        ? null
-        : candidate.description,
-  }));
+  return items.map(({ candidate, status, reviewNote }) => {
+    const persisted: PersistedReviewItem = {
+      temporaryId: candidate.temporaryId,
+      status,
+      editedDescription:
+        candidate.description === originalDescriptions.get(candidate.temporaryId)
+          ? null
+          : candidate.description,
+    };
+    if (reviewNote !== null && reviewNote !== undefined) {
+      persisted.reviewNote = reviewNote;
+    }
+    return persisted;
+  });
 }

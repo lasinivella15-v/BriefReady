@@ -1,5 +1,7 @@
 import { Router } from "express";
 import {
+  createClearNotificationsController,
+  createDeleteNotificationController,
   createListNotificationsController,
   createMarkAllNotificationsReadController,
   createMarkNotificationReadController,
@@ -28,6 +30,14 @@ export function createNotificationRouter(
   router.post(
     "/read-all",
     createMarkAllNotificationsReadController(analysisRepository),
+  );
+  router.delete(
+    "/clear-all",
+    createClearNotificationsController(analysisRepository),
+  );
+  router.delete(
+    "/:notificationId",
+    createDeleteNotificationController(analysisRepository),
   );
   return router;
 }

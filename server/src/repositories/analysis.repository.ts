@@ -102,8 +102,38 @@ function isReviewEventType(value: string): value is ReviewEventType {
   return (
     value === "status_changed" ||
     value === "description_edited" ||
-    value === "status_and_description_changed"
+    value === "review_note_updated" ||
+    value === "status_and_description_changed" ||
+    value === "status_and_review_note_changed" ||
+    value === "description_and_review_note_changed" ||
+    value === "status_description_and_review_note_changed"
   );
+}
+
+function getReviewEventType(
+  statusChanged: boolean,
+  descriptionChanged: boolean,
+  reviewNoteChanged: boolean,
+): ReviewEventType {
+  if (statusChanged && descriptionChanged && reviewNoteChanged) {
+    return "status_description_and_review_note_changed";
+  }
+  if (statusChanged && descriptionChanged) {
+    return "status_and_description_changed";
+  }
+  if (statusChanged && reviewNoteChanged) {
+    return "status_and_review_note_changed";
+  }
+  if (descriptionChanged && reviewNoteChanged) {
+    return "description_and_review_note_changed";
+  }
+  if (statusChanged) {
+    return "status_changed";
+  }
+  if (descriptionChanged) {
+    return "description_edited";
+  }
+  return "review_note_updated";
 }
 
 function hashInvitationToken(rawToken: string): string {
@@ -1294,7 +1324,9 @@ export class AnalysisRepository {
            events.before_status,
            events.after_status,
            events.before_description,
-           events.after_description
+           events.after_description,
+           events.before_review_note,
+           events.after_review_note
          FROM analysis_review_events AS events
          INNER JOIN users ON users.id = events.actor_user_id
          WHERE events.analysis_id = ?
@@ -1330,6 +1362,14 @@ export class AnalysisRepository {
         ) {
           throw new Error("Stored review history has an invalid after description.");
         }
+        const beforeReviewNote = requireNullableText(
+          row.before_review_note,
+          "before review note",
+        );
+        const afterReviewNote = requireNullableText(
+          row.after_review_note,
+          "after review note",
+        );
 
         return {
           id: requireText(row.id, "review event id"),
@@ -1345,6 +1385,8 @@ export class AnalysisRepository {
           afterStatus,
           beforeDescription,
           afterDescription,
+          beforeReviewNote,
+          afterReviewNote,
         };
       }),
     };
@@ -1762,6 +1804,26 @@ export class AnalysisRepository {
     return Number(result.changes);
   }
 
+  deleteNotificationForUser(
+    notificationId: string,
+    userId: string,
+  ): number {
+    const result = this.database
+      .prepare(
+        `DELETE FROM notifications
+         WHERE id = ? AND user_id = ?`,
+      )
+      .run(notificationId, userId);
+    return Number(result.changes);
+  }
+
+  deleteAllNotificationsForUser(userId: string): number {
+    const result = this.database
+      .prepare("DELETE FROM notifications WHERE user_id = ?")
+      .run(userId);
+    return Number(result.changes);
+  }
+
   updateReviewItems(
     id: string,
     reviewItems: PersistedReviewItem[],
@@ -2044,21 +2106,22 @@ export class AnalysisRepository {
             "SELECT input_text, extraction_json FROM analyses WHERE id = ? AND user_id = ?",
           );
     const getReviewItem = this.database.prepare(
-      "SELECT status, edited_description FROM analysis_review_items WHERE analysis_id = ? AND temporary_id = ?",
+      "SELECT status, edited_description, review_note FROM analysis_review_items WHERE analysis_id = ? AND temporary_id = ?",
     );
     const insertReviewEvent = this.database.prepare(
       `INSERT INTO analysis_review_events
          (id, analysis_id, candidate_temporary_id, actor_user_id, occurred_at,
-          event_type, before_status, after_status, before_description, after_description)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          event_type, before_status, after_status, before_description,
+          after_description, before_review_note, after_review_note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const updateReviewItem =
       userId === undefined
         ? this.database.prepare(
-            "UPDATE analysis_review_items SET status = ?, edited_description = ? WHERE analysis_id = ? AND temporary_id = ?",
+            "UPDATE analysis_review_items SET status = ?, edited_description = ?, review_note = ? WHERE analysis_id = ? AND temporary_id = ?",
           )
         : this.database.prepare(
-            "UPDATE analysis_review_items SET status = ?, edited_description = ? WHERE analysis_id = ? AND temporary_id = ? AND EXISTS (SELECT 1 FROM analyses WHERE analyses.id = analysis_review_items.analysis_id AND analyses.user_id = ?)",
+            "UPDATE analysis_review_items SET status = ?, edited_description = ?, review_note = ? WHERE analysis_id = ? AND temporary_id = ? AND EXISTS (SELECT 1 FROM analyses WHERE analyses.id = analysis_review_items.analysis_id AND analyses.user_id = ?)",
           );
 
     this.database.exec("BEGIN IMMEDIATE");
@@ -2112,18 +2175,25 @@ export class AnalysisRepository {
         ) {
           throw new Error("Stored edited description is invalid.");
         }
+        const storedBeforeReviewNote = requireNullableText(
+          currentRow.review_note,
+          "before review note",
+        );
+        const reviewNote = reviewItem.reviewNote ?? null;
 
         const result =
           userId === undefined
             ? updateReviewItem.run(
                 reviewItem.status,
                 reviewItem.editedDescription,
+                reviewNote,
                 id,
                 reviewItem.temporaryId,
               )
             : updateReviewItem.run(
                 reviewItem.status,
                 reviewItem.editedDescription,
+                reviewNote,
                 id,
                 reviewItem.temporaryId,
                 userId,
@@ -2142,17 +2212,20 @@ export class AnalysisRepository {
             storedBeforeDescription ?? originalDescription;
           const afterDescription =
             reviewItem.editedDescription ?? originalDescription;
+          const beforeReviewNote = storedBeforeReviewNote;
+          const afterReviewNote = reviewNote;
           const statusChanged = beforeStatus !== reviewItem.status;
           const descriptionChanged =
             beforeDescription !== afterDescription;
+          const reviewNoteChanged =
+            beforeReviewNote !== afterReviewNote;
 
-          if (statusChanged || descriptionChanged) {
-            const eventType: ReviewEventType =
-              statusChanged && descriptionChanged
-                ? "status_and_description_changed"
-                : statusChanged
-                  ? "status_changed"
-                  : "description_edited";
+          if (statusChanged || descriptionChanged || reviewNoteChanged) {
+            const eventType = getReviewEventType(
+              statusChanged,
+              descriptionChanged,
+              reviewNoteChanged,
+            );
             insertReviewEvent.run(
               randomUUID(),
               id,
@@ -2164,6 +2237,8 @@ export class AnalysisRepository {
               reviewItem.status,
               beforeDescription,
               afterDescription,
+              beforeReviewNote,
+              afterReviewNote,
             );
           }
         }
@@ -2226,7 +2301,7 @@ export class AnalysisRepository {
     const createdAt = requireText(row.created_at, "creation date");
     const reviewRows = this.database
       .prepare(
-        "SELECT temporary_id, status, edited_description FROM analysis_review_items WHERE analysis_id = ? ORDER BY rowid",
+        "SELECT temporary_id, status, edited_description, review_note FROM analysis_review_items WHERE analysis_id = ? ORDER BY rowid",
       )
       .all(id);
 
@@ -2248,6 +2323,10 @@ export class AnalysisRepository {
         temporaryId: requireText(reviewRow.temporary_id, "candidate id"),
         status,
         editedDescription,
+        reviewNote: requireNullableText(
+          reviewRow.review_note,
+          "review note",
+        ),
       };
     });
 

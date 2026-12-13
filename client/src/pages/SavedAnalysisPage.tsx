@@ -201,10 +201,11 @@ export default function SavedAnalysisPage({
   function handleReviewStatusChange(
     temporaryId: string,
     status: Exclude<CandidateReviewStatus, "pending">,
+    reviewNote: string | null,
   ) {
     const nextItems = reviewItems.map((item) =>
-      item.candidate.temporaryId === temporaryId && item.status === "pending"
-        ? { ...item, status }
+      item.candidate.temporaryId === temporaryId
+        ? { ...item, status, reviewNote }
         : item,
     );
     void persistReviewChanges(nextItems);

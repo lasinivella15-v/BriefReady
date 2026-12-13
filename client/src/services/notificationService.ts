@@ -177,3 +177,55 @@ export async function markAllNotificationsRead(): Promise<{
     unreadCount: result.unreadCount,
   };
 }
+
+export async function deleteNotification(
+  notificationId: string,
+): Promise<{ deletedCount: number; unreadCount: number }> {
+  const result = await request(
+    `${endpoint}/${encodeURIComponent(notificationId)}`,
+    { method: "DELETE" },
+  );
+  if (
+    !isRecord(result) ||
+    typeof result.deletedCount !== "number" ||
+    !Number.isInteger(result.deletedCount) ||
+    result.deletedCount < 0 ||
+    typeof result.unreadCount !== "number" ||
+    !Number.isInteger(result.unreadCount) ||
+    result.unreadCount < 0
+  ) {
+    throw new NotificationRequestError(
+      "Notifications couldn't be updated. Please try again.",
+      null,
+    );
+  }
+  return {
+    deletedCount: result.deletedCount,
+    unreadCount: result.unreadCount,
+  };
+}
+
+export async function clearNotifications(): Promise<{
+  deletedCount: number;
+  unreadCount: number;
+}> {
+  const result = await request(`${endpoint}/clear-all`, { method: "DELETE" });
+  if (
+    !isRecord(result) ||
+    typeof result.deletedCount !== "number" ||
+    !Number.isInteger(result.deletedCount) ||
+    result.deletedCount < 0 ||
+    typeof result.unreadCount !== "number" ||
+    !Number.isInteger(result.unreadCount) ||
+    result.unreadCount < 0
+  ) {
+    throw new NotificationRequestError(
+      "Notifications couldn't be updated. Please try again.",
+      null,
+    );
+  }
+  return {
+    deletedCount: result.deletedCount,
+    unreadCount: result.unreadCount,
+  };
+}

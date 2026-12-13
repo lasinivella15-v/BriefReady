@@ -13,6 +13,13 @@ export const reviewUpdateSchema = z
               .max(500)
               .refine((description) => description.trim().length > 0)
               .nullable(),
+            reviewNote: z
+              .string()
+              .max(2000)
+              .refine((note) => note.trim().length > 0)
+              .nullable()
+              .optional()
+              .default(null),
           })
           .strict(),
       )

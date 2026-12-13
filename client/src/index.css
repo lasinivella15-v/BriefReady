@@ -1667,6 +1667,7 @@ textarea {
 
   .br-notification-heading-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem;
   }
@@ -1674,6 +1675,7 @@ textarea {
   .br-notification-text-button,
   .br-notification-close,
   .br-notification-read-button,
+  .br-notification-delete-button,
   .br-notification-retry,
   .br-notification-load-more {
     display: inline-flex;
@@ -1698,6 +1700,7 @@ textarea {
 
   .br-notification-close,
   .br-notification-read-button,
+  .br-notification-delete-button,
   .br-notification-retry {
     width: 2rem;
     padding: 0;
@@ -1706,6 +1709,7 @@ textarea {
   .br-notification-text-button:hover,
   .br-notification-close:hover,
   .br-notification-read-button:hover,
+  .br-notification-delete-button:hover,
   .br-notification-retry:hover,
   .br-notification-load-more:hover {
     border-color: var(--br-color-border);
@@ -1716,6 +1720,7 @@ textarea {
   .br-notification-text-button:focus-visible,
   .br-notification-close:focus-visible,
   .br-notification-read-button:focus-visible,
+  .br-notification-delete-button:focus-visible,
   .br-notification-retry:focus-visible,
   .br-notification-load-more:focus-visible {
     outline: 2px solid var(--br-color-focus);
@@ -1767,6 +1772,28 @@ textarea {
   .br-notification-read-button {
     flex: 0 0 auto;
     border-color: var(--br-color-border);
+  }
+
+  .br-notification-item-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .br-notification-delete-button {
+    flex: 0 0 auto;
+    border-color: var(--br-color-danger-border);
+    color: var(--br-color-danger);
+  }
+
+  .br-notification-delete-button:hover {
+    background: var(--br-color-danger-subtle);
+    color: var(--br-color-danger-hover);
+  }
+
+  .br-notification-clear-all {
+    color: var(--br-color-danger);
   }
 
   .br-notification-state {

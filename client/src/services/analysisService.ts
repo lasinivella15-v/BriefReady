@@ -801,7 +801,12 @@ function isPersistedReviewItem(value: unknown): value is PersistedReviewItem {
     (value.editedDescription === null ||
       (typeof value.editedDescription === "string" &&
         value.editedDescription.trim().length > 0 &&
-        value.editedDescription.length <= 500))
+        value.editedDescription.length <= 500)) &&
+    (value.reviewNote === undefined ||
+      value.reviewNote === null ||
+      (typeof value.reviewNote === "string" &&
+        value.reviewNote.trim().length > 0 &&
+        value.reviewNote.length <= 2000))
   );
 }
 
@@ -1078,7 +1083,11 @@ function isReviewHistoryEvent(value: unknown): value is ReviewHistoryEvent {
       [
         "status_changed",
         "description_edited",
+        "review_note_updated",
         "status_and_description_changed",
+        "status_and_review_note_changed",
+        "description_and_review_note_changed",
+        "status_description_and_review_note_changed",
       ] as const,
     ) &&
     isOneOf(value.beforeStatus, ["pending", "accepted", "rejected"] as const) &&
@@ -1086,7 +1095,13 @@ function isReviewHistoryEvent(value: unknown): value is ReviewHistoryEvent {
     (value.beforeDescription === null ||
       typeof value.beforeDescription === "string") &&
     (value.afterDescription === null ||
-      typeof value.afterDescription === "string")
+      typeof value.afterDescription === "string") &&
+    (value.beforeReviewNote === undefined ||
+      value.beforeReviewNote === null ||
+      typeof value.beforeReviewNote === "string") &&
+    (value.afterReviewNote === undefined ||
+      value.afterReviewNote === null ||
+      typeof value.afterReviewNote === "string")
   );
 }
 

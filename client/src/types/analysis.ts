@@ -63,6 +63,7 @@ export interface PersistedReviewItem {
   temporaryId: string;
   status: PersistedReviewStatus;
   editedDescription: string | null;
+  reviewNote?: string | null;
 }
 
 export interface PersistedAnalysisResponse extends AnalysisExtractionResponse {

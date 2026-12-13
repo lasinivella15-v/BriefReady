@@ -2,6 +2,8 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  clearNotifications,
+  deleteNotification,
   getNotifications,
   markAllNotificationsRead,
   markNotificationRead,
@@ -75,6 +77,7 @@ describe("notification service", () => {
       updatedCount: 1,
       unreadCount: 0,
     });
+
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
       `/api/v1/notifications/${notification.id}/read`,
@@ -87,6 +90,37 @@ describe("notification service", () => {
     );
   });
 
+  it("deletes one notification and clears all notifications", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({ deletedCount: 1, unreadCount: 0 }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ deletedCount: 2, unreadCount: 0 }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(deleteNotification(notification.id)).resolves.toEqual({
+      deletedCount: 1,
+      unreadCount: 0,
+    });
+    await expect(clearNotifications()).resolves.toEqual({
+      deletedCount: 2,
+      unreadCount: 0,
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      `/api/v1/notifications/${notification.id}`,
+      { method: "DELETE", credentials: "include" },
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/notifications/clear-all",
+      { method: "DELETE", credentials: "include" },
+    );
+  });
+
   it("reports failed and malformed API responses", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({}, 503)));
     await expect(getNotifications(10, 0)).rejects.toBeInstanceOf(
@@ -96,6 +130,14 @@ describe("notification service", () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ notifications: [] })));
     await expect(getNotifications(10, 0)).rejects.toThrow(
       "Notifications couldn't be loaded.",
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ deletedCount: -1, unreadCount: 0 })),
+    );
+    await expect(deleteNotification(notification.id)).rejects.toBeInstanceOf(
+      NotificationRequestError,
     );
   });
 });
