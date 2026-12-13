@@ -39,7 +39,8 @@ const mockedGetAnalysisById = vi.mocked(getAnalysisById);
 const mockedGetLatestAnalysis = vi.mocked(getLatestAnalysis);
 const mockedSaveReviewItems = vi.mocked(saveReviewItems);
 const mockedGetReviewHistory = vi.mocked(getReviewHistory);
-const inputText = "  Users can reset a forgotten password by email.  ";
+const inputText =
+  "  Users can reset a forgotten password by email securely.  ";
 const analysisResponse: PersistedAnalysisResponse = {
   id: "00000000-0000-4000-8000-000000000001",
   createdAt: "2026-12-10T12:00:00.000Z",
@@ -49,10 +50,10 @@ const analysisResponse: PersistedAnalysisResponse = {
     candidates: [
       {
         temporaryId: "candidate-1",
-        description: "Users can reset a forgotten password by email.",
+        description: "Users can reset a forgotten password by email securely.",
         category: "Functional Requirement",
         statementNature: "Explicit Statement",
-        sourceQuotation: "Users can reset a forgotten password by email.",
+        sourceQuotation: "Users can reset a forgotten password by email securely.",
         startPosition: 2,
         endPosition: inputText.length - 2,
         explanation: "The request explicitly asks for password reset by email.",
@@ -121,7 +122,7 @@ function createAnalysisOutput(): AnalysisOutputV1 {
       {
         id: "requirement-1",
         candidateTemporaryId: "candidate-1",
-        description: "Users can reset a forgotten password by email.",
+        description: "Users can reset a forgotten password by email securely.",
         category: "Functional",
         statementNature: "fact",
         sourceReferences,
@@ -196,22 +197,58 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+async function waitForRequestReady() {
+  await waitFor(() => {
+    expect(
+      (screen.getByLabelText("Client request") as HTMLTextAreaElement).disabled,
+    ).toBe(false);
+  });
+}
+
 describe("RequestInputCard analysis submission", () => {
-  it("keeps local validation and does not send an empty request", async () => {
+  it("shows character validation and accepts the 50 and 500 character boundaries", async () => {
     render(<RequestInputCard />);
 
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    const textarea = screen.getByLabelText("Client request") as HTMLTextAreaElement;
+    await waitFor(() => expect(textarea.disabled).toBe(false));
+    const submitButton = screen.getByRole("button", {
+      name: /analyse request/i,
+    }) as HTMLButtonElement;
 
-    fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
-    expect(
-      screen.getByRole("alert").textContent,
-    ).toBe("Paste a client request before continuing.");
+    expect(screen.getByText("0 / 500")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(submitButton.disabled).toBe(true);
+
+    fireEvent.change(textarea, { target: { value: "x".repeat(49) } });
+    expect(screen.getByText("49 / 500")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "at least 50 characters",
+    );
+    expect(submitButton.disabled).toBe(true);
+
+    fireEvent.change(textarea, { target: { value: "x".repeat(50) } });
+    expect(screen.getByText("50 / 500")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(submitButton.disabled).toBe(false);
+
+    fireEvent.change(textarea, {
+      target: { value: `  ${"x".repeat(50)}  ` },
+    });
+    expect(screen.getByText("50 / 500")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(submitButton.disabled).toBe(false);
+
+    fireEvent.change(textarea, { target: { value: "x".repeat(500) } });
+    expect(screen.getByText("500 / 500")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(submitButton.disabled).toBe(false);
+
+    fireEvent.change(textarea, { target: { value: "x".repeat(501) } });
+    expect(screen.getByText("501 / 500")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "500 characters or fewer",
+    );
+    expect(submitButton.disabled).toBe(true);
     expect(mockedAnalyzeRequest).not.toHaveBeenCalled();
   });
 
@@ -224,13 +261,7 @@ describe("RequestInputCard analysis submission", () => {
     );
 
     const { container } = render(<RequestInputCard />);
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    await waitForRequestReady();
     const textarea = screen.getByLabelText("Client request") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: inputText } });
     fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
@@ -381,13 +412,7 @@ describe("RequestInputCard analysis submission", () => {
     );
 
     render(<RequestInputCard />);
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    await waitForRequestReady();
     fireEvent.change(screen.getByLabelText("Client request"), {
       target: { value: inputText },
     });
@@ -413,13 +438,7 @@ describe("RequestInputCard analysis submission", () => {
     );
 
     render(<RequestInputCard />);
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    await waitForRequestReady();
     fireEvent.change(screen.getByLabelText("Client request"), {
       target: { value: inputText },
     });
@@ -436,13 +455,7 @@ describe("RequestInputCard analysis submission", () => {
     );
 
     render(<RequestInputCard />);
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    await waitForRequestReady();
     fireEvent.change(screen.getByLabelText("Client request"), {
       target: { value: inputText },
     });
@@ -463,13 +476,7 @@ describe("RequestInputCard analysis submission", () => {
     );
 
     render(<RequestInputCard />);
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    await waitForRequestReady();
     const textarea = screen.getByLabelText("Client request") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: inputText } });
     fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
@@ -492,13 +499,7 @@ describe("RequestInputCard analysis submission", () => {
     );
 
     render(<RequestInputCard />);
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    await waitForRequestReady();
     const textarea = screen.getByLabelText("Client request") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: inputText } });
     fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
@@ -527,13 +528,7 @@ describe("RequestInputCard analysis submission", () => {
       .mockResolvedValue(analysisResponse);
 
     render(<RequestInputCard />);
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    await waitForRequestReady();
     const textarea = screen.getByLabelText("Client request") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: inputText } });
     fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
@@ -577,13 +572,7 @@ describe("RequestInputCard analysis submission", () => {
       .mockResolvedValue(analysisResponse);
 
     render(<RequestInputCard />);
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    await waitForRequestReady();
     const textarea = screen.getByLabelText("Client request") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: inputText } });
     fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
@@ -629,13 +618,7 @@ describe("RequestInputCard analysis submission", () => {
       .mockResolvedValue(analysisResponse);
 
     render(<RequestInputCard />);
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    await waitForRequestReady();
     const textarea = screen.getByLabelText("Client request") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: inputText } });
     fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));
@@ -681,13 +664,7 @@ describe("RequestInputCard analysis submission", () => {
       .mockResolvedValue(analysisResponse);
 
     render(<RequestInputCard />);
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    await waitForRequestReady();
 
     const textarea = screen.getByLabelText("Client request");
     fireEvent.change(textarea, { target: { value: inputText } });
@@ -753,13 +730,7 @@ describe("RequestInputCard analysis submission", () => {
     );
 
     render(<RequestInputCard />);
-    await waitFor(() => {
-      expect(
-        (screen.getByRole("button", {
-          name: /analyse request/i,
-        }) as HTMLButtonElement).disabled,
-      ).toBe(false);
-    });
+    await waitForRequestReady();
     const textarea = screen.getByLabelText("Client request") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: inputText } });
     fireEvent.click(screen.getByRole("button", { name: /analyse request/i }));

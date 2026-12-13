@@ -195,7 +195,7 @@ export function createAnalysisController(
         new ApiError(
           400,
           "VALIDATION_ERROR",
-          "Request body must include a non-empty inputText string.",
+          "Project requests must contain between 50 and 500 characters after trimming leading and trailing whitespace.",
           details,
         ),
       );

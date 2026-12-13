@@ -457,7 +457,7 @@ test("analysis rate limit returns a consistent 429 and Retry-After header", asyn
   );
   context.after(() => server.close());
   const { cookie, user } = await createUserSession(server);
-  const inputText = "Staff can export confidential customer records.";
+  const inputText = "Staff can export confidential customer records securely.";
 
   const acceptedResponse = await postIdempotentAnalysis(
     server,
@@ -541,7 +541,7 @@ test("analysis rate limiting uses the timestamp after acquiring the write lock",
     const response = await postIdempotentAnalysis(
       server,
       cookie,
-      "Staff can export confidential customer records.",
+      "Staff can export confidential customer records securely.",
     );
 
     assert.equal(response.status, 429);
@@ -563,7 +563,7 @@ test("analysis rate limits are independent for authenticated users", async (cont
   context.after(() => server.close());
   const firstUser = await createUserSession(server, "limit-one@example.test");
   const secondUser = await createUserSession(server, "limit-two@example.test");
-  const inputText = "Staff can export confidential customer records.";
+  const inputText = "Staff can export confidential customer records securely.";
 
   const firstAccepted = await postIdempotentAnalysis(
     server,
@@ -599,7 +599,7 @@ test("completed idempotent replay bypasses the limit and changed input does not 
   context.after(() => server.close());
   const { cookie, user } = await createUserSession(server);
   const key = "00000000-0000-4000-8000-000000000125";
-  const inputText = "Staff can export confidential customer records.";
+  const inputText = "Staff can export confidential customer records securely.";
 
   const first = await postIdempotentAnalysis(server, cookie, inputText, key);
   const firstBody = await first.json();
@@ -608,7 +608,7 @@ test("completed idempotent replay bypasses the limit and changed input does not 
   const changed = await postIdempotentAnalysis(
     server,
     cookie,
-    "Staff can archive confidential customer records.",
+    "Staff can archive confidential customer records securely.",
     key,
   );
   const changedBody = await changed.json();
@@ -646,7 +646,7 @@ test("keyless analysis requests each consume an allowance", async (context) => {
   );
   context.after(() => server.close());
   const { cookie, user } = await createUserSession(server);
-  const inputText = "Staff can export confidential customer records.";
+  const inputText = "Staff can export confidential customer records securely.";
 
   const first = await postIdempotentAnalysis(server, cookie, inputText);
   const second = await postIdempotentAnalysis(server, cookie, inputText);
@@ -678,7 +678,7 @@ test("concurrent new requests cannot both consume the final allowance", async (c
     await server.close();
   });
   const { cookie, user } = await createUserSession(server);
-  const inputText = "Staff can export confidential customer records.";
+  const inputText = "Staff can export confidential customer records securely.";
   const firstResponsePromise = postIdempotentAnalysis(
     server,
     cookie,
@@ -720,7 +720,7 @@ test("failed analysis consumes an allowance and can be retried with the same key
   );
   context.after(() => server.close());
   const { cookie, user } = await createUserSession(server);
-  const inputText = "Staff can export confidential customer records.";
+  const inputText = "Staff can export confidential customer records securely.";
   const idempotencyKey = "00000000-0000-4000-8000-000000000130";
 
   const failedResponse = await postIdempotentAnalysis(
@@ -749,7 +749,7 @@ test("persistence rollback and claim cleanup do not refund an allowance", async 
   );
   context.after(() => server.close());
   const { cookie, user } = await createUserSession(server);
-  const inputText = "Staff can export confidential customer records.";
+  const inputText = "Staff can export confidential customer records securely.";
   const idempotencyKey = "00000000-0000-4000-8000-000000000132";
   const database = new DatabaseSync(server.databasePath);
   database.exec(`
@@ -811,14 +811,14 @@ test("idempotency keys reject changed input without exposing a different result"
   const firstResponse = await postIdempotentAnalysis(
     server,
     cookie,
-    "Staff can export confidential customer records.",
+    "Staff can export confidential customer records securely.",
     idempotencyKey,
   );
   const first = await firstResponse.json();
   const changedResponse = await postIdempotentAnalysis(
     server,
     cookie,
-    "Staff can archive confidential customer records.",
+    "Staff can archive confidential customer records securely.",
     idempotencyKey,
   );
   const changed = await changedResponse.json();
@@ -845,7 +845,7 @@ test("malformed idempotency keys are rejected before analysis", async (context) 
   const response = await postIdempotentAnalysis(
     server,
     cookie,
-    "Staff can export confidential customer records.",
+    "Staff can export confidential customer records securely.",
     "not-a-uuid",
   );
   const body = await response.json();
@@ -1225,7 +1225,8 @@ test("latest analysis restores saved review decisions without calling Gemini", a
 });
 
 test("stale concurrent candidate decisions conflict without overwriting the winner", async (context) => {
-  const inputText = "Customers can view bakery products.";
+  const inputText =
+    "Customers can view bakery products with detailed descriptions online.";
   const server = await startTestServer(async () => ({
     candidates: [
       {
@@ -1314,12 +1315,14 @@ test("stale concurrent candidate decisions conflict without overwriting the winn
 });
 
 test("review updates reject unknown candidate sets and analysis identifiers", async (context) => {
+  const inputText =
+    "Customers can view products and see detailed descriptions online.";
   const server = await startTestServer(async () => ({
     candidates: [
       {
         ...createCandidate(
-          "customers can view products.",
-          "customers can view products",
+          inputText,
+          "Customers can view products",
           "candidate-1",
         ),
         sourceReferenceCheck: {
@@ -1336,7 +1339,7 @@ test("review updates reject unknown candidate sets and analysis identifiers", as
     method: "POST",
     headers: { "content-type": "application/json", cookie },
     body: JSON.stringify({
-      inputText: "customers can view products.",
+      inputText,
     }),
   });
   const created = await postResponse.json();
@@ -1412,7 +1415,7 @@ test("review updates reject unknown candidate sets and analysis identifiers", as
   assert.equal(invalidIdResponse.status, 400);
 });
 
-test("empty and whitespace-only requests fail before extraction", async (context) => {
+test("requests outside the trimmed character limits fail before extraction", async (context) => {
   let analyzeCallCount = 0;
   const server = await startTestServer(async () => {
     analyzeCallCount += 1;
@@ -1426,6 +1429,8 @@ test("empty and whitespace-only requests fail before extraction", async (context
     { inputText: 42 },
     { inputText: "" },
     { inputText: " \t\r\n " },
+    { inputText: "x".repeat(49) },
+    { inputText: "x".repeat(501) },
   ]) {
     const response = await fetch(`${server.baseUrl}/api/v1/analyses`, {
       method: "POST",
@@ -1439,6 +1444,35 @@ test("empty and whitespace-only requests fail before extraction", async (context
   }
 
   assert.equal(analyzeCallCount, 0);
+});
+
+test("50 and 500 trimmed characters are accepted and original text is preserved", async (context) => {
+  const analyzedRequests = [];
+  const server = await startTestServer(async (inputText) => {
+    analyzedRequests.push(inputText);
+    return createRiskExtraction(inputText);
+  });
+  context.after(() => server.close());
+  const { cookie } = await createUserSession(server);
+  const validRequests = [
+    "x".repeat(50),
+    "x".repeat(500),
+    `  ${"x".repeat(50)}  `,
+  ];
+
+  for (const inputText of validRequests) {
+    const response = await fetch(`${server.baseUrl}/api/v1/analyses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ inputText }),
+    });
+    const body = await response.json();
+
+    assert.equal(response.status, 200, `${inputText.length}: ${JSON.stringify(body)}`);
+    assert.equal(body.inputText, inputText);
+  }
+
+  assert.deepEqual(analyzedRequests, validRequests);
 });
 
 test("malformed JSON receives a structured error", async (context) => {
@@ -1890,7 +1924,8 @@ test("analysis history returns an empty user-scoped page", async (context) => {
 });
 
 test("analysis history requirement counts reflect classified requirement records", async (context) => {
-  const inputText = "Customers can view bakery products.";
+  const inputText =
+    "Customers can view bakery products with detailed descriptions online.";
   const sourceReference = createEvidence(inputText, inputText);
   const candidate = {
     ...createCandidate(inputText, inputText, "candidate-1"),
@@ -1984,19 +2019,19 @@ test("analysis history is isolated, newest-first, stable, and paginated", async 
 
   const first = await createAnalysis(
     owner.cookie,
-    "First project needs clear requirements.",
+    "First project needs clear requirements for every user workflow.",
   );
   const second = await createAnalysis(
     owner.cookie,
-    "Second project needs a concise project description.",
+    "Second project needs a concise project description for implementation.",
   );
   const third = await createAnalysis(
     owner.cookie,
-    "Third project needs one final review.",
+    "Third project needs one final review before development can begin.",
   );
   await createAnalysis(
     other.cookie,
-    "Another user's project must remain private.",
+    "Another user's project must remain private throughout development.",
   );
 
   const updateResponse = await fetch(
@@ -2045,7 +2080,8 @@ test("analysis history is isolated, newest-first, stable, and paginated", async 
   });
   assert.deepEqual(firstPage.analyses[0], {
     id: third.id,
-    description: "Third project needs one final review.",
+    description:
+      "Third project needs one final review before development can begin.",
     createdAt: "2026-12-01T00:00:00.000Z",
     status: "reviewed",
     requirementCount: 0,
@@ -2202,7 +2238,8 @@ test("analysis history rejects unsafe pagination values", async (context) => {
 });
 
 test("analysis creation, retrieval, and review updates are isolated per user", async (context) => {
-  const inputText = "Customers can view bakery products.";
+  const inputText =
+    "Customers can view bakery products with detailed descriptions online.";
   const server = await startTestServer(async () => {
     const candidate = {
       ...createCandidate(
@@ -2461,7 +2498,9 @@ async function postAnalysis(server, cookie) {
   return fetch(`${server.baseUrl}/api/v1/analyses`, {
     method: "POST",
     headers: { "content-type": "application/json", cookie },
-    body: JSON.stringify({ inputText: "Allow users to reset passwords." }),
+    body: JSON.stringify({
+      inputText: "Allow users to reset passwords using secure email links.",
+    }),
   });
 }
 

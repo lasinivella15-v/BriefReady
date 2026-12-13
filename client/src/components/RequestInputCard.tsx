@@ -30,6 +30,19 @@ import type {
 
 const sampleRequest =
   "I need a website for my bakery where customers can see cakes and other products and order them online. I want an admin page to manage products. It should work on mobile too. I need it before the festival season.";
+const minimumRequestCharacters = 50;
+const maximumRequestCharacters = 500;
+
+function getRequestValidationMessage(value: string): string {
+  const characterCount = value.trim().length;
+  if (characterCount < minimumRequestCharacters) {
+    return "Enter at least 50 characters after trimming leading and trailing whitespace.";
+  }
+  if (characterCount > maximumRequestCharacters) {
+    return "Keep your request to 500 characters or fewer after trimming leading and trailing whitespace.";
+  }
+  return "";
+}
 
 export default function RequestInputCard() {
   const [request, setRequest] = useState("");
@@ -54,6 +67,10 @@ export default function RequestInputCard() {
   const reviewSaveInProgressRef = useRef(false);
   const isBusy =
     isRestoring || isSubmitting || isSavingReview || isRefreshingReview;
+  const requestCharacterCount = request.trim().length;
+  const isRequestValid =
+    requestCharacterCount >= minimumRequestCharacters &&
+    requestCharacterCount <= maximumRequestCharacters;
   const textareaDescriptionIds = [
     "request-instructions",
     "request-character-count",
@@ -73,6 +90,9 @@ export default function RequestInputCard() {
         }
 
         setRequest(latestAnalysis.inputText);
+        setValidationMessage(
+          getRequestValidationMessage(latestAnalysis.inputText),
+        );
         setAnalysis(latestAnalysis);
         setReviewItems(restoreReviewItems(latestAnalysis));
         setIsReviewHistoryLoading(true);
@@ -214,8 +234,9 @@ export default function RequestInputCard() {
     setAnalysis(null);
     setReviewItems([]);
 
-    if (!request.trim()) {
-      setValidationMessage("Paste a client request before continuing.");
+    const requestError = getRequestValidationMessage(request);
+    if (requestError) {
+      setValidationMessage(requestError);
       textareaRef.current?.focus();
       return;
     }
@@ -268,21 +289,19 @@ export default function RequestInputCard() {
 
   function handleRequestChange(value: string) {
     setRequest(value);
+    setValidationMessage(getRequestValidationMessage(value));
     idempotencyKeyRef.current = null;
     setSubmissionMessage("");
     setServerErrorMessage("");
     setPersistenceErrorMessage("");
     setAnalysis(null);
     setReviewItems([]);
-    if (value.trim()) {
-      setValidationMessage("");
-    }
   }
 
   function handleSampleRequest() {
     setRequest(sampleRequest);
     idempotencyKeyRef.current = null;
-    setValidationMessage("");
+    setValidationMessage(getRequestValidationMessage(sampleRequest));
     setSubmissionMessage("");
     setServerErrorMessage("");
     setPersistenceErrorMessage("");
@@ -294,7 +313,7 @@ export default function RequestInputCard() {
   function handleClearRequest() {
     setRequest("");
     idempotencyKeyRef.current = null;
-    setValidationMessage("");
+    setValidationMessage(getRequestValidationMessage(""));
     setSubmissionMessage("");
     setServerErrorMessage("");
     setPersistenceErrorMessage("");
@@ -380,7 +399,10 @@ export default function RequestInputCard() {
             disabled={isBusy}
             onChange={(event) => handleRequestChange(event.currentTarget.value)}
             placeholder="For example: I need a website for my bakery where customers can browse products and place orders..."
-            aria-invalid={Boolean(validationMessage)}
+            aria-invalid={
+              Boolean(validationMessage) ||
+              (request.length > 0 && !isRequestValid)
+            }
             aria-describedby={textareaDescriptionIds}
             className="br-input br-textarea mt-4 min-h-52 bg-slate-100 px-4 py-3.5 text-sm leading-6 focus:bg-slate-100 disabled:opacity-70 sm:min-h-60 sm:p-5 sm:text-base"
           />
@@ -388,8 +410,9 @@ export default function RequestInputCard() {
             <p
               id="request-character-count"
               className="text-xs tabular-nums text-slate-500"
+              aria-live="polite"
             >
-              {request.length.toLocaleString()} characters
+              {requestCharacterCount} / {maximumRequestCharacters}
             </p>
             <button
               type="button"
@@ -434,7 +457,7 @@ export default function RequestInputCard() {
             </button>
             <button
               type="submit"
-              disabled={isBusy}
+              disabled={isBusy || !isRequestValid}
               className="br-btn br-btn-primary br-btn-lg w-full sm:w-auto"
             >
               {isSubmitting ? (

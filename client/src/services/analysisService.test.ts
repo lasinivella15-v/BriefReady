@@ -20,7 +20,8 @@ import {
 import type { PersistedAnalysisResponse } from "../types/analysis";
 import type { RiskFindingV1 } from "../types/qualityReview";
 
-const inputText = "  Users can reset a forgotten password by email.  ";
+const inputText =
+  "  Users can reset a forgotten password by email securely.  ";
 const responseBody: PersistedAnalysisResponse = {
   id: "00000000-0000-4000-8000-000000000001",
   createdAt: "2026-12-10T12:00:00.000Z",
@@ -30,10 +31,10 @@ const responseBody: PersistedAnalysisResponse = {
     candidates: [
       {
         temporaryId: "candidate-1",
-        description: "Users can reset a forgotten password by email.",
+        description: "Users can reset a forgotten password by email securely.",
         category: "Functional Requirement",
         statementNature: "Explicit Statement",
-        sourceQuotation: "Users can reset a forgotten password by email.",
+        sourceQuotation: "Users can reset a forgotten password by email securely.",
         startPosition: 2,
         endPosition: inputText.length - 2,
         explanation: "The request explicitly asks for password reset by email.",
@@ -57,7 +58,8 @@ const responseBody: PersistedAnalysisResponse = {
 };
 
 function createAnalysisOutput() {
-  const quotation = "Users can reset a forgotten password by email.";
+  const quotation =
+    "Users can reset a forgotten password by email securely.";
   const startPosition = inputText.indexOf(quotation);
   const sourceReferences = [
     {
@@ -85,7 +87,7 @@ function createAnalysisOutput() {
       {
         id: "requirement-1",
         candidateTemporaryId: "candidate-1",
-        description: "Users can reset a forgotten password by email.",
+        description: "Users can reset a forgotten password by email securely.",
         category: "Functional" as const,
         statementNature: "fact" as const,
         sourceReferences,
