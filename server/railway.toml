@@ -1,6 +1,6 @@
 [build]
 builder = "RAILPACK"
-buildCommand = "npm run build"
+buildCommand = "npm ci --include=dev && npm run build"
 
 [deploy]
 numReplicas = 1

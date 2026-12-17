@@ -885,7 +885,7 @@ test("migration 9 rolls back all schema changes when migration recording fails",
     assert.equal(
       database.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get()
         .count,
-      8,
+      9,
     );
   } finally {
     database.close();

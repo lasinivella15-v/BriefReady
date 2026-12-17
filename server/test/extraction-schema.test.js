@@ -174,7 +174,7 @@ test("Gemini schema omits array and numeric bounds that inflate constrained deco
   assertNoComplexityConstraints(geminiAnalysisResponseJsonSchema);
 });
 
-test("application-side Zod validation retains extraction constraints", () => {
+test("application-side Zod validation retains extraction constraints", async (t) => {
   const schema = createValidatedExtractionSchema(originalInputText);
   const validCandidate = createCandidate();
 
@@ -214,7 +214,7 @@ test("application-side Zod validation retains extraction constraints", () => {
     assert.equal(schema.safeParse(response).success, false);
   });
 
-  test("persisted extraction accepts legacy candidate-only records", () => {
+  await t.test("persisted extraction accepts legacy candidate-only records", () => {
     const schema = createValidatedPersistedExtractionSchema(originalInputText);
     const result = schema.safeParse({
       candidates: [createPersistedCandidate()],
@@ -228,7 +228,7 @@ test("application-side Zod validation retains extraction constraints", () => {
     );
   });
 
-  test("persisted extraction validates the additive versioned analysis output", () => {
+  await t.test("persisted extraction validates the additive versioned analysis output", () => {
     const schema = createValidatedPersistedExtractionSchema(originalInputText);
     const candidate = createPersistedCandidate();
     const result = schema.safeParse({
@@ -250,7 +250,7 @@ test("application-side Zod validation retains extraction constraints", () => {
     assert.equal(result.data.analysisOutput.deliverables[0].checklistState, "pending");
   });
 
-  test("persisted extraction rejects incomplete or unsupported analysis output", () => {
+  await t.test("persisted extraction rejects incomplete or unsupported analysis output", () => {
     const schema = createValidatedPersistedExtractionSchema(originalInputText);
     const candidate = createPersistedCandidate();
     const validOutput = createAnalysisOutput();
@@ -284,7 +284,7 @@ test("application-side Zod validation retains extraction constraints", () => {
     }
   });
 
-  test("interpretations must require human review", () => {
+  await t.test("interpretations must require human review", () => {
     const schema = createValidatedPersistedExtractionSchema(originalInputText);
     const analysisOutput = createAnalysisOutput();
     analysisOutput.requirements[0].statementNature = "interpretation";

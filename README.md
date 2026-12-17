@@ -292,7 +292,7 @@ Create a Railway service from this repository and configure:
 | --- | --- |
 | Root Directory | `/server` |
 | Runtime | Node.js 22.13.0 or later |
-| Build Command | `npm ci && npm run build` |
+| Build Command | `npm ci --include=dev && npm run build` |
 | Start Command | `npm start` |
 | Health Check Path | `/api/health` |
 | Replicas | One |
